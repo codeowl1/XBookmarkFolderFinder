@@ -213,3 +213,33 @@ li.xbff-single > a {
   --xbff-border: var(--x-border-normal, rgba(255, 255, 255, 0.2));
   --xbff-hover: var(--x-hover-subtle, rgba(255, 255, 255, 0.08));
 }
+
+/* React-Native-Web lists whose rows are position:absolute + translateY
+   (cellInnerDiv). Put them back into normal flow so CSS order can sort them
+   and filtered-out rows leave no blank gaps. Removed while auto-loading. */
+.xbff-flow-override {
+  display: flex !important;
+  flex-direction: column !important;
+  position: relative !important;
+  min-height: 0 !important;
+  height: auto !important;
+}
+
+.xbff-flow-item {
+  position: static !important;
+  transform: none !important;
+  width: 100% !important;
+  top: auto !important;
+}
+
+/* Keep the toolbar visible if the dialog itself scrolls */
+.xbff-bar--add {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--x-bg-primary, transparent);
+}
+
+.xbff-bar--add.xbff-dark {
+  background: var(--x-bg-primary, #000);
+}

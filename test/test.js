@@ -117,6 +117,49 @@ function visualOrder(container, selector) {
     .map((el) => (el.textContent || "").trim());
 }
 
+
+/* ---------------- v1.0.1: React-Native-Web layouts ---------------- */
+
+function rnwRow(label, opts = {}) {
+  const role = opts.role || "button";
+  return (
+    '<div role="' + role + '" tabindex="0" style="cursor:pointer"><div style="display:flex;flex-direction:row;padding:12px 16px">' +
+    '<div style="width:40px"><svg></svg></div><div style="flex:1"><div dir="ltr" style="color:rgb(15,20,25)">' + label + "</div></div>" +
+    (label === "All Bookmarks" ? '<div><svg></svg></div>' : "") +
+    "</div></div>"
+  );
+}
+
+function rnwModalHtml(names, opts = {}) {
+  const rows = ["All Bookmarks", ...names];
+  let list;
+  if (opts.virtual) {
+    const h = 52;
+    list =
+      '<div style="position:relative;height:' + (rows.length + 1) * h + 'px" id="virt">' +
+      rows.map((n, i) => '<div data-testid="cellInnerDiv" style="position:absolute;width:100%;transform:translateY(' + i * h + 'px)">' + rnwRow(n, { role: "checkbox" }) + "</div>").join("") +
+      "</div>";
+  } else {
+    list = '<div id="rnwlist" style="display:flex;flex-direction:column">' + rows.map((n) => rnwRow(n)).join("") + "</div>";
+  }
+  return (
+    '<div id="layers"><div role="dialog" aria-modal="true" data-testid="sheetDialog" style="display:flex;flex-direction:column">' +
+    '<div><div role="button" aria-label="Close">×</div><div role="heading"><span>Add to Folder</span></div></div>' +
+    '<div><div role="button" tabindex="0" id="create"><span>Create a new Bookmark Folder</span></div></div>' +
+    '<div id="scroll" style="overflow-y:auto;max-height:400px">' + list + "</div>" +
+    "</div></div>"
+  );
+}
+
+function rnwVisual(container, virt) {
+  const kids = Array.from(container.children).filter((c) => !c.hasAttribute("data-xbff-ui"));
+  return kids
+    .filter((c) => !c.classList.contains("xbff-hidden"))
+    .map((c, i) => ({ c, i, o: c.style.order === "" ? i : Number(c.style.order) }))
+    .sort((a, b) => a.o - b.o || a.i - b.i)
+    .map((x) => x.c.textContent.trim());
+}
+
 (async () => {
   console.log("Add to Folder dialog (jsdom)");
   const names = ["zebra", "Recipes", "apple", "Cars", "Books 10", "Books 2"];
@@ -242,6 +285,128 @@ function visualOrder(container, selector) {
     const sorted = folders.slice().sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }));
     assert.deepStrictEqual(folders, sorted);
   });
+
+
+  await (async () => {
+  const rnwNames = ["Wisdom", "To Read", "Health", "Funny", "Recipes", "Nick Shirly", "Skills / Interesting..."];
+  const azExpected = ["All Bookmarks", "Funny", "Health", "Nick Shirly", "Recipes", "Skills / Interesting...", "To Read", "Wisdom"];
+
+  console.log("RNW div-based Add to Folder modal (jsdom)");
+  rdom = makeDom(rnwModalHtml(rnwNames), "https://x.com/i/bookmarks");
+  w = rdom.window; d = w.document;
+  await sleep(350);
+  rbar = d.querySelector(".xbff-bar");
+  const scroll = d.getElementById("scroll");
+  ok("RNW: toolbar injected inside the dialog, above the scroll area holding the list", () => {
+    assert.ok(rbar, "no toolbar");
+    assert.ok(d.querySelector('[role="dialog"]').contains(rbar));
+    assert.strictEqual(rbar.nextElementSibling, scroll);
+    const create = d.getElementById("create");
+    assert.ok(create.compareDocumentPosition(rbar) & w.Node.DOCUMENT_POSITION_FOLLOWING, "rbar should be below Create");
+  });
+  ok("RNW: search box auto-focused", () => assert.strictEqual(d.activeElement, rbar.querySelector(".xbff-input")));
+  const rlist = d.getElementById("rnwlist");
+  ok("RNW: folders sorted A-Z with All Bookmarks pinned", () => {
+    assert.deepStrictEqual(rnwVisual(rlist), azExpected);
+  });
+  ok("RNW: DOM nodes not moved", () => {
+    assert.deepStrictEqual(Array.from(rlist.children).map((c) => c.textContent.trim()), ["All Bookmarks", ...rnwNames]);
+  });
+  rinput = rbar.querySelector(".xbff-input");
+  rinput.value = "s"; rinput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok("RNW: filter + counter", () => {
+    assert.deepStrictEqual(rnwVisual(rlist), ["All Bookmarks", "Nick Shirly", "Recipes", "Skills / Interesting...", "Wisdom"]);
+    assert.strictEqual(rbar.querySelector(".xbff-counter").textContent, "Showing 4 of 7");
+  });
+  rinput.value = "wisd"; rinput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  rclicked = null;
+  rlist.querySelectorAll('[role="button"]').forEach((b) => b.addEventListener("click", () => { rclicked = b.textContent.trim(); }));
+  rinput.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  ok("RNW: Enter clicks the single matching div row", () => assert.strictEqual(rclicked, "Wisdom"));
+
+  console.log("RNW cellInnerDiv (absolute + translateY) Add to Folder modal (jsdom)");
+  rdom = makeDom(rnwModalHtml(rnwNames, { virtual: true }), "https://x.com/i/bookmarks");
+  w = rdom.window; d = w.document;
+  await sleep(350);
+  rbar = d.querySelector(".xbff-bar");
+  const virt = d.getElementById("virt");
+  ok("virtual: toolbar injected", () => assert.ok(rbar));
+  ok("virtual: flow override applied, rows static, A-Z via CSS order", () => {
+    assert.ok(virt.classList.contains("xbff-flow-override"));
+    assert.ok(Array.from(virt.children).every((c) => c.classList.contains("xbff-flow-item")));
+    assert.strictEqual(rbar.querySelector(".xbff-az").disabled, false);
+    assert.deepStrictEqual(rnwVisual(virt), azExpected);
+  });
+  rinput = rbar.querySelector(".xbff-input");
+  rinput.value = "heal"; rinput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok("virtual: filtering hides rows (display:none, in-flow so no gaps)", () => {
+    assert.deepStrictEqual(rnwVisual(virt), ["All Bookmarks", "Health"]);
+    assert.strictEqual(virt.querySelectorAll(".xbff-hidden").length, 6);
+  });
+  rinput.value = ""; rinput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  rbar.querySelector(".xbff-az").click();
+  ok("virtual: A-Z off and no filter removes flow override (native layout)", () => {
+    assert.ok(!virt.classList.contains("xbff-flow-override"));
+    assert.ok(Array.from(virt.children).every((c) => !c.classList.contains("xbff-flow-item") && c.style.order === ""));
+  });
+  rbar.querySelector(".xbff-az").click();
+  const ui = Array.from(w.__xbff.uis.values())[0];
+  ui.loader = { running: true };
+  ui.apply();
+  ok("virtual: flow override suspended while the gentle loader runs", () => {
+    assert.ok(!virt.classList.contains("xbff-flow-override"));
+    assert.strictEqual(virt.querySelectorAll(".xbff-flow-item").length, 0);
+  });
+  ui.loader = { running: false };
+  ui.apply();
+  ok("virtual: flow override re-applied after loading", () => {
+    assert.ok(virt.classList.contains("xbff-flow-override"));
+    assert.deepStrictEqual(rnwVisual(virt), azExpected);
+  });
+  d.querySelector('[role="dialog"]').remove();
+  await sleep(250);
+  ok("virtual: toolbar removed when dialog closes", () => assert.strictEqual(d.querySelectorAll(".xbff-bar").length, 0));
+
+  console.log("RNW Add to Folder modal with a text checkmark inside the All Bookmarks row (jsdom)");
+  rdom = makeDom(rnwModalHtml(rnwNames).replace('<div><svg></svg></div>', '<div><div dir="ltr">&#10003;</div></div>'), "https://x.com/i/bookmarks");
+  w = rdom.window; d = w.document;
+  await sleep(350);
+  ok("RNW checkmark row: list (not the inside of the row) detected, all folders sorted", () => {
+    assert.ok(d.querySelector(".xbff-bar"), "no toolbar");
+    assert.deepStrictEqual(rnwVisual(d.getElementById("rnwlist")), azExpected.map((n) => (n === "All Bookmarks" ? "All Bookmarks✓" : n)));
+  });
+
+  console.log("RNW Add to Folder modal, All Bookmarks scrolled out of the virtualized list (jsdom)");
+  {
+    const rest = rnwNames;
+    const h = 52;
+    const virtHtml =
+      '<div id="layers"><div role="dialog" aria-modal="true" data-testid="sheetDialog"><div><div role="heading"><span>Add to Folder</span></div></div>' +
+      '<div id="scroll" style="overflow-y:auto"><div id="virt" style="position:relative;height:600px">' +
+      rest.map((n, i) => '<div data-testid="cellInnerDiv" style="position:absolute;width:100%;transform:translateY(' + (i + 3) * h + 'px)">' + rnwRow(n, { role: "checkbox" }) + "</div>").join("") +
+      "</div></div></div></div>";
+    rdom = makeDom(virtHtml, "https://x.com/i/bookmarks");
+    w = rdom.window; d = w.document;
+    await sleep(350);
+    ok("RNW fallback: folder rows found without All Bookmarks and sorted A-Z", () => {
+      assert.ok(d.querySelector(".xbff-bar"), "no toolbar");
+      assert.deepStrictEqual(rnwVisual(d.getElementById("virt")), azExpected.slice(1));
+    });
+  }
+
+  console.log("RNW Bookmarks page folder rlist with div rows (jsdom)");
+  rdom = makeDom(
+    '<main><div id="side"><div><span>All Bookmarks</span></div>' + rnwNames.map((n) => '<div role="link" tabindex="0"><div dir="auto">' + n + "</div></div>").join("") + "</div></main>",
+    "https://x.com/i/bookmarks"
+  );
+  w = rdom.window; d = w.document;
+  await sleep(350);
+  ok("RNW bookmarks page: div rows detected and sorted", () => {
+    assert.ok(d.querySelector(".xbff-bar"), "no toolbar");
+    assert.deepStrictEqual(rnwVisual(d.getElementById("side")), azExpected);
+  });
+
+  })();
 
   console.log("\n" + passed + " checks passed" + (process.exitCode ? " (with failures)" : ""));
   process.exit(process.exitCode || 0);

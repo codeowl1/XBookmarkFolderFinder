@@ -1,5 +1,7 @@
 # X Bookmark Folder Finder
 
+Version 1.0.1
+
 A small, zero-dependency Manifest V3 extension for Chrome, Edge and Brave on Windows. It makes X's bookmark folder lists easier to use:
 
 - **Search box** at the top of the folder list. It filters as you type (case- and accent-insensitive; several words all have to match).
@@ -14,20 +16,24 @@ A small, zero-dependency Manifest V3 extension for Chrome, Edge and Brave on Win
 
 ## Where it works
 
-X redesigned its web app in 2026, and the extension targets that current design:
+X currently serves two different web layouts, and the extension handles both:
 
 | Place | How to get there | X's markup the extension looks for |
 | --- | --- | --- |
-| **Add to Folder** dialog | Bookmark a post, then choose *Add to folder* (the address becomes `/i/bookmarks/add/<post id>`) | `[role="dialog"]` → `ul[role="list"]` → `li > button`, with folder rows marked `aria-pressed` |
+| **Add to Folder** dialog, newer layout | Bookmark a post, then choose *Add to folder* (the address becomes `/i/bookmarks/add/<post id>`) | `[role="dialog"]` → `ul[role="list"]` → `li > button`, with folder rows marked `aria-pressed` |
+| **Add to Folder** dialog, classic layout | Same, on accounts that still get X's classic React-Native-Web design | `[role="dialog"]` / `[aria-modal="true"]` / `[data-testid="sheetDialog"]` containing "Add to Folder", with nested `div` rows (`div[role="button"]`, `div[role="checkbox"]`, `div[tabindex="0"]`, or `cellInnerDiv` wrappers). The list is found by walking up from the "All Bookmarks" row. |
 | **Bookmarks folder menu** | History → **Bookmarks** tab → click the tab title to open the folder menu | `[role="menu"]` → `div.overflow-y-auto` → `[role="group"]` → `[role="menuitemradio"]` |
+| **Bookmarks page**, classic layout | `/i/bookmarks` when X shows the older design | Folder links to `/i/bookmarks/<id>`, or `div` rows next to an "All Bookmarks" row |
 
-The old `/i/bookmarks`, `/i/bookmarks/all` and `/i/bookmarks/<id>` addresses now redirect to History (`/i/history`, `/i/history/bookmarks/<id>`). If X ever shows the older layout again (folder links, `data-testid="cellInnerDiv"`), the extension still detects it as a fallback.
+The toolbar is placed inside the dialog, below "Create a new Bookmark Folder" and directly above the folder list.
+
+Version 1.0.0 only recognised the newer `ul > li` layout, so on the classic layout no toolbar appeared. Version 1.0.1 fixes that.
 
 ## Why it's safe for X's page (React)
 
 - It **never moves, removes or re-parents** X's folder rows. Sorting uses the CSS `order` property on each row, with the list turned into a vertical flex column. Filtering uses a CSS class that hides rows. React still sees its rows in their original DOM order.
 - The toolbar is added as a **sibling next to** X's list, not inside it. If X redraws and removes it, the extension puts it back.
-- If a list turns out to be virtualized (rows positioned absolutely, as in the old `cellInnerDiv` lists), A–Z sorting switches itself off instead of breaking the layout. Search still works on the rows that are loaded.
+- Some classic lists are virtualized: each row is `position: absolute` and placed with `transform: translateY(...)`. On those lists, while A–Z sorting or a search is active, the extension switches the rows to normal vertical flow with CSS only. The rows then sort with CSS `order`, and hidden rows leave no blank gaps. While the gentle loader is scrolling, it switches back to X's native layout so X's scroll height and loading keep working, and it restores the sorted layout when loading finishes. With A–Z off and no search, X's native layout is left alone.
 - It asks for **no permissions**: no background script, no storage, no network access. It only runs on `https://x.com/*` and `https://twitter.com/*`.
 - Colours come from X's own theme variables, so the toolbar follows Light, Dim and Lights Out.
 
@@ -39,14 +45,15 @@ The old `/i/bookmarks`, `/i/bookmarks/all` and `/i/bookmarks/<id>` addresses now
    - **Edge:** `edge://extensions`
    - **Brave:** `brave://extensions`
 3. Turn on **Developer mode** (top right in Chrome and Brave, left side in Edge).
-4. Click **Load unpacked** and select the `x-bookmark-folder-finder` folder (the one that contains `manifest.json`).
-5. Open x.com and reload the tab. Bookmark a post and choose **Add to folder**, or open **History → Bookmarks** and open the folder menu.
+4. If version 1.0.0 is already loaded, click **Remove** on its card first (or replace the folder contents and click the reload ↻ icon).
+5. Click **Load unpacked** and select the `x-bookmark-folder-finder` folder (the one that contains `manifest.json`). Check that the card says 1.0.1.
+6. Open x.com and reload the tab. Bookmark a post and choose **Add to folder**, or open **History → Bookmarks** and open the folder menu.
 
 To update, replace the folder contents and click the reload (↻) icon on the extension's card. To remove it, click **Remove**.
 
 ## Notes
 
-- The selectors come from X's current public web bundle (December 2026). If X changes its markup, the toolbar simply won't appear, and X's own list keeps working as before.
+- If X changes its markup, the toolbar simply won't appear, and X's own list keeps working as before.
 - Folder names are matched in the language X shows them in. The pinned rows are recognised by their English labels ("All Bookmarks", "Create a new Bookmark Folder", "Create Folder").
 - Bookmark folders need X Premium.
 

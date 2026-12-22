@@ -27,7 +27,7 @@
   if (!core) return;
 
   const UI_ATTR = "data-xbff-ui";
-  const VERSION = "1.0.0";
+  const VERSION = "1.0.1";
 
   /* ------------------------------------------------------------------ */
   /* Small DOM utilities                                                 */
@@ -98,9 +98,188 @@
     return n && n.parentElement === container ? n : el;
   }
 
+  /* ----- React-Native-Web / DOM-agnostic helpers ----- */
+
+  const DIALOG_SEL = '[role="dialog"], [aria-modal="true"], [data-testid="sheetDialog"]';
+  const CLICKABLE_SEL =
+    '[role="button"], [role="checkbox"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], button, a[href], [tabindex="0"]';
+
+  function dialogsIn(doc) {
+    const set = new Set();
+    for (const d of doc.querySelectorAll(DIALOG_SEL)) if (!isOurs(d)) set.add(d);
+    return Array.from(set);
+  }
+
+  // RNW concatenates adjacent text without spaces ("×Add to FolderCreate a new
+  // Bookmark FolderAll Bookmarks"), so join text nodes with spaces before matching.
+  function spacedText(root) {
+    const parts = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = walker.nextNode())) {
+      if (n.parentElement && isOurs(n.parentElement)) continue;
+      const t = (n.nodeValue || "").trim();
+      if (t) parts.push(t);
+    }
+    return parts.join(" ").replace(/\s+/g, " ");
+  }
+
+  function dialogTextHas(dlg, re) {
+    return re.test(spacedText(dlg)) || re.test(textOf(dlg));
+  }
+
+  // Deepest elements whose own trimmed text equals the label (case-insensitive).
+  function findLeavesByText(scope, label) {
+    const want = core.normalize(label);
+    const out = [];
+    for (const el of scope.querySelectorAll("*")) {
+      if (isOurs(el)) continue;
+      if (core.normalize(el.textContent) !== want) continue;
+      let childSame = false;
+      for (const c of el.children) {
+        if (core.normalize(c.textContent) === want) { childSame = true; break; }
+      }
+      if (!childSame) out.push(el);
+    }
+    return out;
+  }
+
+  function isSpinnerEl(el) {
+    if (textOf(el)) return false;
+    return el.matches('[role="progressbar"], [aria-busy="true"]') || !!el.querySelector('[role="progressbar"]');
+  }
+
+  function isIgnorableChild(el) {
+    if (isOurs(el)) return true;
+    if (el.matches('style, script, link, hr, [role="separator"]')) return true;
+    if (isSpinnerEl(el)) return true;
+    return false;
+  }
+
+  function clickableIn(row) {
+    if (row.matches(CLICKABLE_SEL)) return row;
+    const c = row.querySelector(CLICKABLE_SEL);
+    return c || row;
+  }
+
+  function isClickableRow(row) {
+    if (row.matches(CLICKABLE_SEL) || row.querySelector(CLICKABLE_SEL)) return true;
+    if (row.matches('[data-testid="cellInnerDiv"]')) return true;
+    if (getComputedStyle(row).cursor === "pointer") return true;
+    return !!row.querySelector('[style*="cursor: pointer"], [style*="cursor:pointer"]');
+  }
+
+  function rowName(row) {
+    return labelOf(row);
+  }
+
+  function isBadRowName(name) {
+    const n = core.normalize(name);
+    return !n || n === "add to folder" || n.startsWith("create a new bookmark folder") || n.length > 80;
+  }
+
+  // Walk up from the "All Bookmarks" leaf to the first ancestor whose direct
+  // children include that row plus sibling rows of the same tag.
+  // Structural (not inherited-cursor) row marker.
+  function isRowUnit(el) {
+    return el.matches(CLICKABLE_SEL) || el.matches('[data-testid="cellInnerDiv"]');
+  }
+
+  function findRepeatingContainer(leaf, root) {
+    let row = leaf;
+    // Start at the row itself (nearest clickable ancestor / cellInnerDiv), so the
+    // label and a checkmark inside one row are never mistaken for sibling rows.
+    for (let a = leaf; a && a !== root; a = a.parentElement) {
+      if (isRowUnit(a)) { row = a; break; }
+    }
+    while (row && row.parentElement && row !== root) {
+      const container = row.parentElement;
+      const kids = Array.from(container.children).filter((k) => !isIgnorableChild(k));
+      const sameTag = kids.filter((k) => k.tagName === row.tagName);
+      // The row itself must look like a row (clickable div/button/link or a
+      // cellInnerDiv wrapper); otherwise we are still inside one row, where the
+      // label and the checkmark are same-tag siblings.
+      if (sameTag.length >= 2 && sameTag.includes(row) && (isRowUnit(row) || isClickableRow(row) || sameTag.some(isRowUnit))) {
+        const named = sameTag.filter((k) => !isBadRowName(rowName(k)));
+        if (named.includes(row) && named.length >= 2) return { container, rows: sameTag };
+      }
+      row = container;
+      if (container === root) break;
+    }
+    return null;
+  }
+
+  // Fallback when "All Bookmarks" is not rendered (scrolled out of a virtualized list):
+  // the element inside root with the most same-tag clickable direct children.
+  function findBusiestClickableContainer(root) {
+    let best = null;
+    const candidates = [root, ...root.querySelectorAll("*")];
+    for (const c of candidates) {
+      if (isOurs(c)) continue;
+      const kids = Array.from(c.children).filter((k) => !isIgnorableChild(k));
+      if (kids.length < 2) continue;
+      const byTag = new Map();
+      for (const k of kids) {
+        if (!isClickableRow(k)) continue;
+        const name = rowName(k);
+        if (isBadRowName(name) && !k.matches('[data-testid="cellInnerDiv"]')) continue;
+        if (!byTag.has(k.tagName)) byTag.set(k.tagName, []);
+        byTag.get(k.tagName).push(k);
+      }
+      for (const rows of byTag.values()) {
+        if (rows.length < 2) continue;
+        const tag = rows[0].tagName;
+        if (!best || rows.length > best.rows.length || (rows.length === best.rows.length && best.container.contains(c))) {
+          best = { container: c, rows: Array.from(c.children).filter((k) => !isOurs(k) && k.tagName === tag) };
+        }
+      }
+    }
+    return best;
+  }
+
+  function buildItems(container, rows) {
+    const items = [];
+    for (const row of rows) {
+      if (isOurs(row) || isIgnorableChild(row)) continue;
+      const name = rowName(row);
+      if (!name) continue;
+      items.push({ el: clickableIn(row), wrapper: row, name, special: core.isSpecialLabel(name), key: row, index: items.length });
+    }
+    return items;
+  }
+
+  // X's classic React-Native-Web "Add to Folder" modal: nested divs; rows are
+  // clickable divs (role=button / role=checkbox / tabindex=0), sometimes inside
+  // absolutely positioned cellInnerDiv wrappers. Also catches any dialog that
+  // the x-web ul>li detector did not pick up.
+  function detectRnwAddToFolder(skipDialogs) {
+    const out = [];
+    for (const dlg of dialogsIn(document)) {
+      if (skipDialogs && skipDialogs.has(dlg)) continue;
+      if (!isVisible(dlg)) continue;
+      const isAdd = dialogTextHas(dlg, /\badd to folder\b/i);
+      const hasCreate = dialogTextHas(dlg, /create a new bookmark folder/i);
+      const hasAll = dialogTextHas(dlg, /\ball bookmarks\b/i);
+      if (!isAdd && !(hasCreate && hasAll)) continue;
+
+      let found = null;
+      for (const leaf of findLeavesByText(dlg, "All Bookmarks")) {
+        found = findRepeatingContainer(leaf, dlg);
+        if (found) break;
+      }
+      if (!found && isAdd) found = findBusiestClickableContainer(dlg);
+      if (!found) continue;
+      const items = buildItems(found.container, found.rows);
+      if (items.length < 2) continue;
+      out.push({ kind: "add", container: found.container, root: dlg, items, scrollHint: found.container, rnw: true });
+    }
+    return out;
+  }
+
   function detectAddToFolder() {
     const out = [];
-    const dialogs = document.querySelectorAll('[role="dialog"], [aria-modal="true"]');
+    const matchedDialogs = new Set();
+    const dialogs = dialogsIn(document);
     for (const dlg of dialogs) {
       if (!isVisible(dlg)) continue;
       const lists = dlg.querySelectorAll('ul[role="list"], ul, [role="list"]');
@@ -126,8 +305,14 @@
           return { el: r.btn, wrapper: r.li, name, special: core.isSpecialLabel(name), key: r.li, index: i };
         });
         out.push({ kind: "add", container: ul, root: dlg, items, scrollHint: ul });
+        matchedDialogs.add(dlg);
         break;
       }
+    }
+    try {
+      out.push(...detectRnwAddToFolder(matchedDialogs));
+    } catch (e) {
+      warn(e);
     }
     return out;
   }
@@ -163,36 +348,48 @@
     return out;
   }
 
-  // Fallback for the older React-Native-Web UI: folder rows are links to
-  // /i/bookmarks/<id>, sometimes inside virtualized cellInnerDiv wrappers.
+  // Older React-Native-Web UI on the Bookmarks page: folder rows are links to
+  // /i/bookmarks/<id> or clickable divs, sometimes inside virtualized
+  // cellInnerDiv wrappers.
   function detectLegacy() {
     const out = [];
+    const onBookmarks = /^\/i\/(bookmarks|history)/.test(location.pathname);
+    const containers = new Map(); // container -> rows
+
     const links = Array.from(document.querySelectorAll('a[href*="/i/bookmarks/"], [data-testid="bookmarkFolder"]')).filter(
-      (a) => !isOurs(a) && (a.matches('[data-testid="bookmarkFolder"]') || core.folderIdFromHref(a.getAttribute("href")))
+      (a) => !isOurs(a) && !a.closest(DIALOG_SEL) && (a.matches('[data-testid="bookmarkFolder"]') || core.folderIdFromHref(a.getAttribute("href")))
     );
-    if (links.length < 2) return out;
-    const parents = new Map();
     for (const a of links) {
       const cell = a.closest('[data-testid="cellInnerDiv"]') || a;
       const p = cell.parentElement;
-      if (!p) continue;
-      if (!parents.has(p)) parents.set(p, []);
-      parents.get(p).push(cell);
+      if (p && !containers.has(p)) containers.set(p, null);
     }
-    for (const [container, cells] of parents) {
-      const all = container.querySelector(':scope > [data-testid="cellInnerDiv"]')
-        ? Array.from(container.children).filter((c) => c.matches('[data-testid="cellInnerDiv"]'))
-        : cells;
-      const items = [];
-      for (const cell of all) {
-        if (isOurs(cell)) continue;
-        const a = cell.matches("a") ? cell : cell.querySelector('a[href*="/i/bookmarks/"], [data-testid="bookmarkFolder"]');
-        const name = labelOf(a || cell);
-        if (!name) continue;
-        items.push({ el: a || cell, wrapper: cell, name, special: core.isSpecialLabel(name) || !a, key: cell, index: items.length });
+    for (const p of Array.from(containers.keys())) {
+      const rows = p.querySelector(':scope > [data-testid="cellInnerDiv"]')
+        ? Array.from(p.children).filter((c) => c.matches('[data-testid="cellInnerDiv"]'))
+        : Array.from(p.children).filter(
+            (c) =>
+              c.matches('a[href*="/i/bookmarks/"], [data-testid="bookmarkFolder"]') ||
+              c.querySelector('a[href*="/i/bookmarks/"], [data-testid="bookmarkFolder"]')
+          );
+      containers.set(p, rows);
+    }
+
+    // Div rows without links: use "All Bookmarks" as the anchor on bookmarks pages.
+    if (onBookmarks) {
+      const scope = document.querySelector("main") || document.body;
+      for (const leaf of findLeavesByText(scope, "All Bookmarks")) {
+        if (leaf.closest(DIALOG_SEL) || leaf.closest('[role="menu"]')) continue;
+        const found = findRepeatingContainer(leaf, scope);
+        if (found && !containers.has(found.container)) containers.set(found.container, found.rows);
       }
+    }
+
+    for (const [container, rows] of containers) {
+      if (!rows) continue;
+      const items = buildItems(container, rows);
       if (items.filter((i) => !i.special).length < 2) continue;
-      const root = container.closest('[role="dialog"], [aria-modal="true"]') || container.closest("main") || container.parentElement;
+      const root = container.closest("main") || container.parentElement;
       out.push({ kind: "legacy", container, root, items, scrollHint: container });
     }
     return out;
@@ -367,11 +564,35 @@
         if (overflowScrolls(n)) { anchor = n; break; }
       }
       if (this.root && anchor !== c && !this.root.contains(anchor)) anchor = c;
+      // If a "Create a new Bookmark Folder" control is rendered between the
+      // anchor and the list, or the anchor itself starts with it, drop down to
+      // the list so the bar appears below that control.
+      if (this.kind === "add" && anchor !== c) {
+        const createBefore = this.createControlBefore(anchor, c);
+        if (createBefore) anchor = c;
+      } else if (this.kind === "add") {
+        const kids = Array.from(c.children).filter((k) => !isOurs(k));
+        if (kids.length && /^create a new bookmark folder/i.test(textOf(kids[0]))) {
+          // "Create" is the first row inside the list: put the bar right after it.
+          this.anchor = kids[0];
+          if (this.bar.previousSibling !== kids[0] || this.bar.parentElement !== c) c.insertBefore(this.bar, kids[0].nextSibling);
+          return;
+        }
+      }
       this.anchor = anchor;
       if (!anchor.parentElement) return;
       if (this.bar.nextSibling !== anchor || this.bar.parentElement !== anchor.parentElement) {
         anchor.parentElement.insertBefore(this.bar, anchor);
       }
+    }
+
+    createControlBefore(anchor, list) {
+      const leaves = findLeavesByText(this.root || document, "Create a new Bookmark Folder");
+      for (const leaf of leaves) {
+        if (anchor.contains(leaf) && !list.contains(leaf)) return true;
+        // Create control is a preceding sibling of the anchor (fine) -> ignore.
+      }
+      return false;
     }
 
     // Theme: X marks dark themes with data-theme="dark". As a fallback, read the
@@ -420,23 +641,41 @@
       const items = desc.items;
       const container = this.container;
 
-      const virtualized = items.some((it) => {
+      // Once a list has been seen virtualized it stays virtualized: while the
+      // flow override is active the rows compute to position: static, so a later
+      // apply() must not mistake them for normal rows (this happened right after
+      // the gentle loader finished and undid the override).
+      const seenVirtual = items.some((it) => {
+        if (it.wrapper.classList.contains("xbff-flow-item")) return true;
+        const ip = it.wrapper.style && it.wrapper.style.position;
+        if (ip === "absolute" || ip === "fixed") return true;
         const p = getComputedStyle(it.wrapper).position;
         return p === "absolute" || p === "fixed";
       });
+      if (seenVirtual) this.wasVirtualized = true;
+      const virtualized = seenVirtual || !!this.wasVirtualized;
       this.virtualized = virtualized;
-      container.classList.toggle("xbff-flex-col", !virtualized);
-
-      const orders = core.computeOrder(items, this.az && !virtualized);
-      const live = new Set();
+      const loading = !!(this.loader && this.loader.running);
       const filtering = !!core.normalize(this.query);
+      // Absolutely positioned (RNW cellInnerDiv) rows: switch them to normal
+      // flow so CSS order sorts them and hidden rows leave no blank gaps.
+      // Suspended while the gentle loader scrolls, so X's native layout and
+      // pagination keep working.
+      const flow = virtualized && !loading && (this.az || filtering);
+      container.classList.toggle("xbff-flow-override", flow);
+      container.classList.toggle("xbff-flex-col", !virtualized);
+      const canSort = !virtualized || flow;
+      for (const it of items) it.wrapper.classList.toggle("xbff-flow-item", flow);
+
+      const orders = core.computeOrder(items, this.az && canSort);
+      const live = new Set();
       for (const it of items) {
         const w = it.wrapper;
         live.add(w);
         this.touched.add(w);
-        if (this.az && !virtualized) w.style.setProperty("order", String(orders.get(it.key)));
+        if (this.az && canSort) w.style.setProperty("order", String(orders.get(it.key)));
         else w.style.removeProperty("order");
-        const hide = filtering && !it.special && !core.matches(it.name, this.query);
+        const hide = filtering && (!virtualized || flow) && !it.special && !core.matches(it.name, this.query);
         w.classList.toggle("xbff-hidden", hide);
         w.classList.remove("xbff-single");
       }
@@ -444,7 +683,7 @@
       for (const child of Array.from(container.children)) {
         if (isOurs(child) || live.has(child)) continue;
         this.touched.add(child);
-        if (this.az && !virtualized) child.style.setProperty("order", "99999");
+        if (this.az && canSort) child.style.setProperty("order", "99999");
         else child.style.removeProperty("order");
       }
       for (const w of Array.from(this.touched)) {
@@ -456,12 +695,10 @@
       }
 
       const { total, visible } = core.filterItems(items, this.query);
-      const loading = !!(this.loader && this.loader.running);
       this.counter.textContent = core.counterText(visible.length, total, this.query, loading);
       this.singleMatch = filtering && visible.length === 1 ? visible[0] : null;
       if (this.singleMatch) this.singleMatch.wrapper.classList.add("xbff-single");
-      this.azBtn.disabled = virtualized;
-      if (virtualized) this.azBtn.title = "X virtualizes this list, so A–Z sorting is unavailable";
+      this.azBtn.disabled = false;
     }
 
     activateSingleMatch() {
@@ -500,13 +737,13 @@
     }
 
     destroy() {
-      if (this.loader) this.loader.stop("destroy");
+      if (this.loader && typeof this.loader.stop === "function") this.loader.stop("destroy");
       this.bar.remove();
       for (const w of this.touched) {
-        w.classList.remove("xbff-hidden", "xbff-single");
+        w.classList.remove("xbff-hidden", "xbff-single", "xbff-flow-item");
         w.style.removeProperty("order");
       }
-      this.container.classList.remove("xbff-flex-col");
+      this.container.classList.remove("xbff-flex-col", "xbff-flow-override");
       this.touched.clear();
     }
   }
