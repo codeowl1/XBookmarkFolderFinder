@@ -11,6 +11,19 @@
   display: none !important;
 }
 
+/* Opt-in search: unmatched children stay hidden even before JS marks them.
+   Newly mounted X rows therefore cannot flash in at the bottom. */
+.xbff-filtering > :not(.xbff-match) {
+  display: none !important;
+}
+
+/* During a scan, keep row layout so X's pagination still sees scrollHeight. */
+.xbff-scanning > :not([data-xbff-ui]),
+.xbff-filtering-scan > :not(.xbff-match) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
 .xbff-single > button,
 .xbff-single[role="menuitemradio"],
 .xbff-single > [role="menuitemradio"],
@@ -203,6 +216,46 @@ li.xbff-single > a {
 
 @keyframes xbff-spin {
   to { transform: rotate(360deg); }
+}
+
+.xbff-scan {
+  --xbff-scan-fg: var(--x-fg-secondary, #536471);
+  --xbff-scan-bg: var(--x-bg-primary, transparent);
+  --xbff-scan-accent: var(--x-blue-500, #1d9bf0);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 16px 12px;
+  color: var(--xbff-scan-fg);
+  background: var(--xbff-scan-bg);
+  font-family: TwitterChirp, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.xbff-scan[hidden] {
+  display: none;
+}
+
+.xbff-scan.xbff-dark {
+  --xbff-scan-fg: var(--x-fg-secondary, #71767b);
+  --xbff-scan-bg: var(--x-bg-primary, #000);
+}
+
+.xbff-scan-spinner {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--xbff-scan-accent);
+  border-right-color: transparent;
+  animation: xbff-spin 0.7s linear infinite;
+}
+
+.xbff-scan-label {
+  min-width: 0;
 }
 
 

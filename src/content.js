@@ -22,6 +22,8 @@
  * v1.1.0 caches the folder list in localStorage so later opens skip the
  * automatic slow-scroll. Reload re-scans every folder and replaces the cache.
  * v1.1.1 matches cached-only rows to X's native folder row layout.
+ * v1.1.2 hides unmatched rows before paint while searching, and shows a
+ * loading animation instead of flashing rows during a scan.
  */
 (function () {
   "use strict";
@@ -32,7 +34,7 @@
   if (!core) return;
 
   const UI_ATTR = "data-xbff-ui";
-  const VERSION = "1.1.1";
+  const VERSION = "1.1.2";
 
   /* ------------------------------------------------------------------ */
   /* Small DOM utilities                                                 */
@@ -592,6 +594,18 @@
       bar.append(row, meta);
       this.bar = bar;
 
+      const scan = document.createElement("div");
+      scan.className = "xbff-scan";
+      scan.setAttribute(UI_ATTR, "");
+      scan.hidden = true;
+      const spin = document.createElement("span");
+      spin.className = "xbff-scan-spinner";
+      spin.setAttribute("aria-hidden", "true");
+      this.scanLabel = document.createElement("span");
+      this.scanLabel.className = "xbff-scan-label";
+      scan.append(spin, this.scanLabel);
+      this.scanEl = scan;
+
       // Stop propagation so X's own menu/dialog keyboard handling (typeahead,
       // arrow navigation, focus traps) does not swallow typing in our box.
       const stop = (e) => {
@@ -671,6 +685,7 @@
           // "Create" is the first row inside the list: put the bar right after it.
           this.anchor = kids[0];
           if (this.bar.previousSibling !== kids[0] || this.bar.parentElement !== c) c.insertBefore(this.bar, kids[0].nextSibling);
+          this.placeScan();
           return;
         }
       }
@@ -678,6 +693,14 @@
       if (!anchor.parentElement) return;
       if (this.bar.nextSibling !== anchor || this.bar.parentElement !== anchor.parentElement) {
         anchor.parentElement.insertBefore(this.bar, anchor);
+      }
+      this.placeScan();
+    }
+
+    placeScan() {
+      if (!this.scanEl || !this.bar.parentElement) return;
+      if (this.scanEl.previousSibling !== this.bar || this.scanEl.parentElement !== this.bar.parentElement) {
+        this.bar.parentElement.insertBefore(this.scanEl, this.bar.nextSibling);
       }
     }
 
@@ -889,6 +912,13 @@
       const flow = virtualized && !loading && (this.az || filtering || showingCached);
       container.classList.toggle("xbff-flow-override", flow);
       container.classList.toggle("xbff-flex-col", !virtualized || showingCached);
+      // Opt-in visibility: while a query is active, CSS hides every child that
+      // is not marked .xbff-match, so a newly mounted X row cannot flash in
+      // before the observer runs. During a scan, keep layout/scrollHeight and
+      // hide rows with opacity instead of display:none.
+      container.classList.toggle("xbff-scanning", loading);
+      container.classList.toggle("xbff-filtering", filtering && !loading);
+      container.classList.toggle("xbff-filtering-scan", filtering && loading);
       const canSort = !virtualized || flow;
       for (const it of mounted) it.wrapper.classList.toggle("xbff-flow-item", flow);
 
@@ -900,8 +930,9 @@
         this.touched.add(w);
         if (this.az && canSort) w.style.setProperty("order", String(orders.get(it.key)));
         else w.style.removeProperty("order");
-        const hide = filtering && (!virtualized || flow || it.cached) && !it.special && !core.matches(it.name, this.query);
-        w.classList.toggle("xbff-hidden", hide);
+        const match = !filtering || core.matches(it.name, this.query);
+        w.classList.toggle("xbff-match", match);
+        w.classList.toggle("xbff-hidden", filtering && !match);
         w.classList.remove("xbff-single");
       }
       // Non-item children (next-page spinner rows, separators) go to the end when sorting.
@@ -913,7 +944,7 @@
       }
       for (const w of Array.from(this.touched)) {
         if (!w.isConnected) {
-          w.classList.remove("xbff-hidden", "xbff-single");
+          w.classList.remove("xbff-hidden", "xbff-single", "xbff-match");
           w.style.removeProperty("order");
           this.touched.delete(w);
         }
@@ -995,23 +1026,31 @@
     setStatus(text, busy) {
       if (!text) {
         this.status.hidden = true;
+        if (this.scanEl) this.scanEl.hidden = true;
         return;
       }
       this.status.hidden = false;
       this.status.textContent = text;
       this.status.classList.toggle("xbff-busy", !!busy);
+      if (this.scanEl) {
+        this.placeScan();
+        this.scanEl.hidden = !busy;
+        this.scanLabel.textContent = text;
+        this.scanEl.classList.toggle("xbff-dark", this.bar.classList.contains("xbff-dark"));
+      }
     }
 
     destroy() {
       if (this.loader && typeof this.loader.stop === "function") this.loader.stop("destroy");
       if (this.finder && typeof this.finder.stop === "function") this.finder.stop("destroy");
       this.bar.remove();
+      if (this.scanEl) this.scanEl.remove();
       this.prunePlaceholders(null);
       for (const w of this.touched) {
-        w.classList.remove("xbff-hidden", "xbff-single", "xbff-flow-item");
+        w.classList.remove("xbff-hidden", "xbff-single", "xbff-flow-item", "xbff-match");
         w.style.removeProperty("order");
       }
-      this.container.classList.remove("xbff-flex-col", "xbff-flow-override");
+      this.container.classList.remove("xbff-flex-col", "xbff-flow-override", "xbff-filtering", "xbff-filtering-scan", "xbff-scanning");
       this.touched.clear();
     }
   }
