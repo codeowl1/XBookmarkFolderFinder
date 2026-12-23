@@ -1,6 +1,6 @@
 # X Bookmark Folder Finder
 
-Version 1.1.0
+Version 1.1.1
 
 A small, zero-dependency Manifest V3 extension for Chrome, Edge and Brave on Windows. It makes X's bookmark folder lists easier to use:
 
@@ -10,12 +10,12 @@ A small, zero-dependency Manifest V3 extension for Chrome, Edge and Brave on Win
   - **Enter** picks the folder when exactly one match is left. That match is outlined in blue.
   - The box gets focus automatically when the **Add to Folder** dialog opens, so you can start typing straight away.
 - **A–Z sorting**, on by default. The **A–Z** button switches back to X's own order. "All Bookmarks" stays at the top. "Create a new Bookmark Folder" stays at the bottom.
-- **Folder cache**: after the first complete scan, folder names (and a folder URL when X exposes one) are saved in the browser's `localStorage` for x.com / twitter.com. The next time you open Add to Folder or the Bookmarks folder menu, the full cached list appears immediately, still sorted A–Z and filterable. Folders that X has not mounted yet are shown as our own rows, without duplicating any folder that is already on screen.
+- **Folder cache**: after the first complete scan, folder names, each folder's circular badge colour, and a folder URL when X exposes one, are saved in the browser's `localStorage` for x.com / twitter.com. The next time you open Add to Folder or the Bookmarks folder menu, the full cached list appears immediately, still sorted A–Z and filterable. Folders that X has not mounted yet are shown as our own rows that match X's native row height, badge and type, without duplicating any folder that is already on screen.
   - If you pick a cached folder that is not mounted yet, the extension gently scrolls until that row appears and then clicks it (`Finding "Recipes"…`). On a Bookmarks page or menu, a cached folder URL is opened directly.
   - Newly seen folders (for example a folder you just created) are added to the cache as soon as they show up in X's list.
-- **Load all**: on the first visit, when the cache is empty, the extension gently scrolls the list down in small steps (about 140 px every 200 ms). It waits while X shows a loading spinner, and stops once nothing new appears after several checks at the bottom. Then it scrolls smoothly back to the top and saves the complete folder list. A small status pill shows `Loading folders… (18)` and then `57 folders loaded`.
+- **First load**: on the first visit, when the cache is empty, the extension gently scrolls the list down in small steps (about 140 px every 200 ms). It waits while X shows a loading spinner, and stops once nothing new appears after several checks at the bottom. Then it scrolls smoothly back to the top and saves the complete folder list. A small status pill shows `Loading folders… (18)` and then `57 folders loaded`.
   - If you scroll, click or use the arrow/Page keys yourself, the automatic scrolling stops straight away.
-  - Later opens skip this automatic scroll when a cache already exists. Click **Load all** to load any still-unmounted folders without replacing the cache.
+  - Later opens skip this automatic scroll when a cache already exists.
 - **Reload**: re-scans every folder from X with the same gentle scroll, then replaces the cache with the fresh list. Use this after creating, renaming or deleting folders so stale names disappear. The counter shows the cached state, for example `42 folders · cached`.
 
 ## Where it works
@@ -31,7 +31,7 @@ X currently serves two different web layouts, and the extension handles both:
 
 The toolbar is placed inside the dialog, below "Create a new Bookmark Folder" and directly above the folder list.
 
-Version 1.0.0 only recognised the newer `ul > li` layout, so on the classic layout no toolbar appeared. Version 1.0.1 fixes that. Version 1.1.0 adds the folder cache and Reload button.
+Version 1.0.0 only recognised the newer `ul > li` layout, so on the classic layout no toolbar appeared. Version 1.0.1 fixes that. Version 1.1.0 adds the folder cache and Reload button. Version 1.1.1 matches cached rows to X's native folder rows and leaves Reload as the only scan button.
 
 ## Why it's safe for X's page (React)
 
@@ -51,7 +51,7 @@ Version 1.0.0 only recognised the newer `ul > li` layout, so on the classic layo
    - **Brave:** `brave://extensions`
 3. Turn on **Developer mode** (top right in Chrome and Brave, left side in Edge).
 4. If an older version is already loaded, click **Remove** on its card first (or replace the folder contents and click the reload ↻ icon).
-5. Click **Load unpacked** and select the `x-bookmark-folder-finder` folder (the one that contains `manifest.json`). Check that the card says 1.1.0.
+5. Click **Load unpacked** and select the `x-bookmark-folder-finder` folder (the one that contains `manifest.json`). Check that the card says 1.1.1.
 6. Open x.com and reload the tab. Bookmark a post and choose **Add to folder**, or open **History → Bookmarks** and open the folder menu.
 
 To update, replace the folder contents and click the reload (↻) icon on the extension's card. To remove it, click **Remove**.
@@ -66,7 +66,7 @@ To update, replace the folder contents and click the reload (↻) icon on the ex
 
 - `manifest.json`: Manifest V3, content scripts only
 - `src/core.js`: sorting, filtering and matching helpers
-- `src/content.js`: finds the lists, adds the toolbar, caches folders, runs the gentle loader and Reload
+- `src/content.js`: finds the lists, adds the toolbar, caches folders, and runs Reload
 - `src/styles.css`: toolbar styling that follows X's themes
 - `icons/`: 16, 48 and 128 px icons
 - `test/test.js`: sanity tests (`node test/test.js`, needs the `jsdom` package)

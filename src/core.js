@@ -113,6 +113,14 @@
     if (!name || isSpecialLabel(name)) return null;
     const rec = { name };
     if (entry && entry.href) rec.href = String(entry.href);
+    if (entry && entry.color) rec.color = String(entry.color);
+    return rec;
+  }
+
+  function serializeFolder(f) {
+    const rec = { name: f.name };
+    if (f.href) rec.href = f.href;
+    if (f.color) rec.color = f.color;
     return rec;
   }
 
@@ -167,7 +175,7 @@
   // Add newly seen folders. Existing names stay; href is filled in when found.
   function mergeFolders(cache, seen, now) {
     const c = parseCache(cache);
-    const byKey = new Map(c.folders.map((f) => [normalize(f.name), { name: f.name, href: f.href }]));
+    const byKey = new Map(c.folders.map((f) => [normalize(f.name), { name: f.name, href: f.href, color: f.color }]));
     let changed = false;
     for (const rec of seenRecords(seen)) {
       const key = normalize(rec.name);
@@ -175,9 +183,15 @@
       if (!prev) {
         byKey.set(key, rec);
         changed = true;
-      } else if (rec.href && prev.href !== rec.href) {
-        prev.href = rec.href;
-        changed = true;
+      } else {
+        if (rec.href && prev.href !== rec.href) {
+          prev.href = rec.href;
+          changed = true;
+        }
+        if (rec.color && prev.color !== rec.color) {
+          prev.color = rec.color;
+          changed = true;
+        }
       }
     }
     return {
@@ -185,7 +199,7 @@
       cache: {
         updatedAt: changed ? now || Date.now() : c.updatedAt,
         complete: c.complete,
-        folders: Array.from(byKey.values()).map((f) => (f.href ? { name: f.name, href: f.href } : { name: f.name })),
+        folders: Array.from(byKey.values()).map(serializeFolder),
       },
     };
   }

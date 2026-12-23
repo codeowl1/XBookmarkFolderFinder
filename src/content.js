@@ -21,6 +21,7 @@
  *
  * v1.1.0 caches the folder list in localStorage so later opens skip the
  * automatic slow-scroll. Reload re-scans every folder and replaces the cache.
+ * v1.1.1 matches cached-only rows to X's native folder row layout.
  */
 (function () {
   "use strict";
@@ -31,7 +32,7 @@
   if (!core) return;
 
   const UI_ATTR = "data-xbff-ui";
-  const VERSION = "1.1.0";
+  const VERSION = "1.1.1";
 
   /* ------------------------------------------------------------------ */
   /* Small DOM utilities                                                 */
@@ -99,6 +100,42 @@
     return href && core.folderIdFromHref(href) ? href : null;
   }
 
+  function parseRgb(color) {
+    const m = String(color || "").match(/rgba?\(([^)]+)\)/);
+    if (!m) return null;
+    const parts = m[1].split(",").map((x) => parseFloat(x));
+    if (parts.length >= 4 && parts[3] === 0) return null;
+    return "rgb(" + Math.round(parts[0]) + ", " + Math.round(parts[1]) + ", " + Math.round(parts[2]) + ")";
+  }
+
+  function isTransparent(color) {
+    return !parseRgb(color);
+  }
+
+  // X paints each folder with a ~40px circular badge. Capture that colour so
+  // cached-only rows can redraw the same badge after the real row unmounts.
+  function colorOf(row) {
+    if (!row || !row.querySelectorAll) return null;
+    const nodes = [row, ...row.querySelectorAll("*")];
+    let fallback = null;
+    for (const el of nodes) {
+      if (isOurs(el)) continue;
+      const cs = getComputedStyle(el);
+      const bg = parseRgb(cs.backgroundColor) || parseRgb(el.style && el.style.backgroundColor);
+      if (!bg) continue;
+      const w = parseFloat(cs.width) || (el.getBoundingClientRect && el.getBoundingClientRect().width) || 0;
+      const h = parseFloat(cs.height) || (el.getBoundingClientRect && el.getBoundingClientRect().height) || 0;
+      const radius = String(cs.borderRadius || "");
+      const round = radius.includes("%") || parseFloat(radius) >= Math.min(w, h) / 2 - 1;
+      if (w >= 28 && w <= 56 && Math.abs(w - h) <= 8 && (round || w === h)) return bg;
+      if (!fallback && w >= 20 && h >= 20) fallback = bg;
+    }
+    return fallback;
+  }
+
+  const ICON_BOOKMARK =
+    "M6 3.5A1.5 1.5 0 0 1 7.5 2h9A1.5 1.5 0 0 1 18 3.5V21l-6-3.5L6 21V3.5z";
+
   function readCache() {
     try {
       return core.parseCache(window.localStorage.getItem(core.CACHE_STORAGE_KEY));
@@ -119,6 +156,8 @@
       .map((it) => {
         const rec = { name: it.name };
         if (it.href) rec.href = it.href;
+        const color = it.color || colorOf(it.wrapper) || colorOf(it.el);
+        if (color) rec.color = color;
         return rec;
       });
   }
@@ -283,6 +322,7 @@
         wrapper: row,
         name,
         href: hrefOf(row),
+        color: colorOf(row),
         special: core.isSpecialLabel(name),
         key: row,
         index: items.length,
@@ -345,7 +385,7 @@
         if (!looksLikeFolderList) continue;
         const items = rows.map((r, i) => {
           const name = labelOf(r.btn);
-          return { el: r.btn, wrapper: r.li, name, href: hrefOf(r.btn) || hrefOf(r.li), special: core.isSpecialLabel(name), key: r.li, index: i };
+          return { el: r.btn, wrapper: r.li, name, href: hrefOf(r.btn) || hrefOf(r.li), color: colorOf(r.btn) || colorOf(r.li), special: core.isSpecialLabel(name), key: r.li, index: i };
         });
         out.push({ kind: "add", container: ul, root: dlg, items, scrollHint: ul });
         matchedDialogs.add(dlg);
@@ -379,7 +419,7 @@
         if (seen.has(wrapper)) continue;
         seen.add(wrapper);
         const name = labelOf(r);
-        items.push({ el: r, wrapper, name, href: hrefOf(r) || hrefOf(wrapper), special: core.isSpecialLabel(name), key: wrapper, index: items.length });
+        items.push({ el: r, wrapper, name, href: hrefOf(r) || hrefOf(wrapper), color: colorOf(r) || colorOf(wrapper), special: core.isSpecialLabel(name), key: wrapper, index: items.length });
       }
       if (!items.length) continue;
       const inHistory = /^\/i\/(history|bookmarks)/.test(location.pathname);
@@ -532,13 +572,12 @@
 
       this.azBtn = makeButton("xbff-btn xbff-az", "A–Z", "Sorted A–Z (click for X's order)");
       this.azBtn.setAttribute("aria-pressed", "true");
-      this.loadBtn = makeButton("xbff-btn xbff-load", "Load all", "Gently scroll the list so every folder loads");
       this.reloadBtn = makeButton(
         "xbff-btn xbff-reload",
         "Reload",
         "Re-scan every folder from X and replace the cached list (use after creating, renaming or deleting folders)"
       );
-      row.append(box, this.azBtn, this.loadBtn, this.reloadBtn);
+      row.append(box, this.azBtn, this.reloadBtn);
 
       const meta = document.createElement("div");
       meta.className = "xbff-meta";
@@ -593,11 +632,6 @@
         this.azBtn.title = this.az ? "Sorted A–Z (click for X's order)" : "X's order (click to sort A–Z)";
         this.apply();
       });
-      this.loadBtn.addEventListener("click", () => {
-        this.userTookOver = false;
-        this.reloading = false;
-        this.startLoading(true);
-      });
       this.reloadBtn.addEventListener("click", () => {
         this.userTookOver = false;
         this.startReload();
@@ -621,6 +655,10 @@
         if (overflowScrolls(n)) { anchor = n; break; }
       }
       if (this.root && anchor !== c && !this.root.contains(anchor)) anchor = c;
+      // Never park the toolbar above the dialog title / close button. Walking up
+      // to a scroll wrapper that also holds the modal chrome would cover the top
+      // of X's dialog.
+      if (this.kind === "add" && anchor !== c && this.anchorWouldCoverChrome(anchor, c)) anchor = c;
       // If a "Create a new Bookmark Folder" control is rendered between the
       // anchor and the list, or the anchor itself starts with it, drop down to
       // the list so the bar appears below that control.
@@ -641,6 +679,12 @@
       if (this.bar.nextSibling !== anchor || this.bar.parentElement !== anchor.parentElement) {
         anchor.parentElement.insertBefore(this.bar, anchor);
       }
+    }
+
+    anchorWouldCoverChrome(anchor, list) {
+      if (!anchor || !list) return false;
+      const chrome = anchor.querySelector('[role="heading"], h1, h2, [aria-label="Close"], [data-testid="app-bar-close"]');
+      return !!(chrome && !list.contains(chrome));
     }
 
     createControlBefore(anchor, list) {
@@ -725,6 +769,7 @@
           wrapper: ph.wrapper,
           name: f.name,
           href: f.href || null,
+          color: f.color || null,
           special: false,
           cached: true,
           key: ph.wrapper,
@@ -747,7 +792,7 @@
       const key = core.normalize(folder.name);
       let ph = this.placeholders.get(key);
       if (ph && ph.wrapper.isConnected) {
-        ph.el.querySelector(".xbff-cached-name").textContent = folder.name;
+        this.paintPlaceholder(ph, folder);
         return ph;
       }
       const wrapTag = this.container && this.container.tagName === "UL" ? "li" : "div";
@@ -759,15 +804,19 @@
       el.className = "xbff-cached-hit";
       el.setAttribute("role", "button");
       el.tabIndex = 0;
+      const icon = document.createElement("span");
+      icon.className = "xbff-cached-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.appendChild(svgIcon(ICON_BOOKMARK));
       const label = document.createElement("span");
       label.className = "xbff-cached-name";
       label.textContent = folder.name;
-      el.appendChild(label);
+      el.append(icon, label);
       if (wrapTag === "li") wrapper.appendChild(el);
       else {
         wrapper.setAttribute("role", "button");
         wrapper.tabIndex = 0;
-        wrapper.appendChild(label);
+        wrapper.append(icon, label);
       }
       const clickTarget = wrapTag === "li" ? el : wrapper;
       const activate = (e) => {
@@ -785,7 +834,16 @@
       this.container.appendChild(wrapper);
       ph = { wrapper, el: clickTarget };
       this.placeholders.set(key, ph);
+      this.paintPlaceholder(ph, folder);
       return ph;
+    }
+
+    paintPlaceholder(ph, folder) {
+      const nameEl = ph.wrapper.querySelector(".xbff-cached-name");
+      if (nameEl) nameEl.textContent = folder.name;
+      const icon = ph.wrapper.querySelector(".xbff-cached-icon");
+      if (icon) icon.style.background = folder.color || "";
+      ph.wrapper.classList.toggle("xbff-dark", this.bar.classList.contains("xbff-dark"));
     }
 
     prunePlaceholders(keepKeys) {

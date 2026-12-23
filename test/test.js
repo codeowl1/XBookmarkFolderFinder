@@ -70,9 +70,10 @@ ok("cache parse/merge/replace/missing", () => {
   assert.strictEqual(parsed.complete, true);
   assert.deepStrictEqual(parsed.folders.map((f) => f.name), ["Cars", "Recipes"]);
   assert.ok(core.cacheIsReady(parsed));
-  const merged = core.mergeFolders(parsed, [{ name: "Recipes" }, { name: "Travel", href: "/i/bookmarks/2" }]);
+  const merged = core.mergeFolders(parsed, [{ name: "Recipes" }, { name: "Travel", href: "/i/bookmarks/2", color: "rgb(249, 24, 128)" }]);
   assert.ok(merged.changed);
   assert.deepStrictEqual(merged.cache.folders.map((f) => f.name), ["Cars", "Recipes", "Travel"]);
+  assert.strictEqual(merged.cache.folders.find((f) => f.name === "Travel").color, "rgb(249, 24, 128)");
   const replaced = core.replaceFolders([{ name: "Travel" }, { name: "Cars" }]);
   assert.deepStrictEqual(replaced.folders.map((f) => f.name), ["Travel", "Cars"]);
   assert.ok(replaced.complete);
@@ -452,6 +453,7 @@ function rnwVisual(container, virt) {
   const cui = Array.from(w.__xbff.uis.values())[0];
   ok("cached open shows Reload and cached counter", () => {
     assert.ok(cbar.querySelector(".xbff-reload"), "no Reload button");
+    assert.strictEqual(cbar.querySelector(".xbff-load"), null);
     assert.strictEqual(cbar.querySelector(".xbff-counter").textContent, "7 folders · cached");
   });
   ok("cached folders render with mounted rows, A-Z, no duplicates", () => {
@@ -461,6 +463,10 @@ function rnwVisual(container, virt) {
     const labels = visibleListNames(clist);
     assert.strictEqual(labels.filter((n) => n === "apple").length, 1);
     assert.strictEqual(clist.querySelectorAll("[data-xbff-cached]").length, 4);
+    const cachedRow = clist.querySelector('[data-xbff-cached="Cars"]');
+    assert.ok(cachedRow.querySelector(".xbff-cached-icon"), "cached row missing badge");
+    assert.ok(cachedRow.querySelector(".xbff-cached-icon svg"), "cached badge missing bookmark icon");
+    assert.strictEqual(cachedRow.querySelector(".xbff-cached-name").textContent, "Cars");
   });
   const cinput = cbar.querySelector(".xbff-input");
   cinput.value = "book"; cinput.dispatchEvent(new w.Event("input", { bubbles: true }));
@@ -577,6 +583,40 @@ function rnwVisual(container, virt) {
     const c = cacheOf(w);
     assert.ok(c.complete);
     assert.deepStrictEqual(c.folders.map((f) => f.name).sort(), ["Pair", "Solo"]);
+  });
+
+  console.log("v1.1.1 cached badge colour and native row chrome");
+  const colorHtml =
+    '<div role="dialog" aria-modal="true"><div role="heading">Add to Folder</div>' +
+    '<ul role="list" id="list">' +
+    '<li><button type="button"><span data-slot="xds-list-label">All Bookmarks</span></button></li>' +
+    '<li><button type="button" aria-pressed="false"><div class="badge" style="width:40px;height:40px;border-radius:50%;background-color:rgb(249, 24, 128)"></div><span data-slot="xds-list-label">Hacks</span></button></li>' +
+    '<li><button type="button"><span data-slot="xds-list-label">Create a new Bookmark Folder</span></button></li>' +
+    "</ul></div>";
+  const colorSeed = {
+    updatedAt: Date.now(),
+    complete: true,
+    folders: [
+      { name: "Hacks" },
+      { name: "Grok", color: "rgb(120, 86, 255)" },
+    ],
+  };
+  dom = makeDom(colorHtml, "https://x.com/i/bookmarks/add/222", { cache: colorSeed });
+  w = dom.window; d = w.document;
+  await sleep(350);
+  ok("cached-only row uses the stored badge colour and native name styling hooks", () => {
+    const grok = d.querySelector('[data-xbff-cached="Grok"]');
+    assert.ok(grok, "no Grok placeholder");
+    assert.strictEqual(grok.querySelector(".xbff-cached-icon").style.background, "rgb(120, 86, 255)");
+    assert.ok(grok.querySelector(".xbff-cached-name"));
+    assert.strictEqual(d.querySelector(".xbff-bar .xbff-load"), null);
+  });
+  const colorUi = Array.from(w.__xbff.uis.values())[0];
+  colorUi.rememberMounted();
+  ok("live row badge colour is written into the cache", () => {
+    const hacks = cacheOf(w).folders.find((f) => f.name === "Hacks");
+    assert.ok(hacks);
+    assert.strictEqual(hacks.color, "rgb(249, 24, 128)");
   });
 
   console.log("\n" + passed + " checks passed" + (process.exitCode ? " (with failures)" : ""));
