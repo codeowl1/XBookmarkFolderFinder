@@ -24,6 +24,8 @@
  * v1.1.1 matches cached-only rows to X's native folder row layout.
  * v1.1.2 hides unmatched rows before paint while searching, and shows a
  * loading animation instead of flashing rows during a scan.
+ * v1.1.3 keeps the search box focused while typing: the toolbar is not
+ * re-inserted just because the scan banner sits between it and the list.
  */
 (function () {
   "use strict";
@@ -34,7 +36,7 @@
   if (!core) return;
 
   const UI_ATTR = "data-xbff-ui";
-  const VERSION = "1.1.2";
+  const VERSION = "1.1.3";
 
   /* ------------------------------------------------------------------ */
   /* Small DOM utilities                                                 */
@@ -684,24 +686,50 @@
         if (kids.length && /^create a new bookmark folder/i.test(textOf(kids[0]))) {
           // "Create" is the first row inside the list: put the bar right after it.
           this.anchor = kids[0];
-          if (this.bar.previousSibling !== kids[0] || this.bar.parentElement !== c) c.insertBefore(this.bar, kids[0].nextSibling);
-          this.placeScan();
+          let before = kids[0].nextSibling;
+          while (before && isOurs(before)) before = before.nextSibling;
+          this.placeBlock(c, before);
           return;
         }
       }
       this.anchor = anchor;
       if (!anchor.parentElement) return;
-      if (this.bar.nextSibling !== anchor || this.bar.parentElement !== anchor.parentElement) {
-        anchor.parentElement.insertBefore(this.bar, anchor);
+      this.placeBlock(anchor.parentElement, anchor);
+    }
+
+    // The scan banner sits between the toolbar and the list. Treat bar+scan as
+    // one block so a later place() does not re-insert the focused search box.
+    // Moving a focused ancestor blurs the input in Chromium.
+    placeBlock(parent, before) {
+      if (!parent) return;
+      const scan = this.scanEl;
+      const barPlaced = this.bar.parentElement === parent && (scan ? this.bar.nextSibling === scan : this.bar.nextSibling === before);
+      const scanPlaced = !scan || (scan.parentElement === parent && scan.previousSibling === this.bar && scan.nextSibling === before);
+      if (barPlaced && scanPlaced) return;
+      const refocus = document.activeElement === this.input;
+      const start = this.input.selectionStart;
+      const end = this.input.selectionEnd;
+      if (scan && scan.parentElement !== parent) parent.insertBefore(scan, before);
+      if (this.bar.parentElement !== parent || this.bar.nextSibling !== (scan || before)) {
+        parent.insertBefore(this.bar, scan && scan.parentElement === parent ? scan : before);
       }
-      this.placeScan();
+      if (scan && (scan.previousSibling !== this.bar || scan.nextSibling !== before)) {
+        parent.insertBefore(scan, before);
+      }
+      if (refocus && document.activeElement !== this.input) {
+        try {
+          this.input.focus({ preventScroll: true });
+          if (start != null && end != null) this.input.setSelectionRange(start, end);
+        } catch (e) {
+          this.input.focus();
+        }
+      }
     }
 
     placeScan() {
-      if (!this.scanEl || !this.bar.parentElement) return;
-      if (this.scanEl.previousSibling !== this.bar || this.scanEl.parentElement !== this.bar.parentElement) {
-        this.bar.parentElement.insertBefore(this.scanEl, this.bar.nextSibling);
-      }
+      if (!this.bar.parentElement) return;
+      const before = this.bar.nextSibling === this.scanEl ? this.scanEl.nextSibling : this.bar.nextSibling;
+      this.placeBlock(this.bar.parentElement, before);
     }
 
     anchorWouldCoverChrome(anchor, list) {
@@ -1327,6 +1355,15 @@
     return desc.items.map((it) => it.name).join("\u0001");
   }
 
+  function listStillMounted(ui) {
+    const c = ui && ui.container;
+    if (!c || !c.isConnected) return false;
+    for (const child of Array.from(c.children)) {
+      if (!isOurs(child)) return true;
+    }
+    return false;
+  }
+
   function scan() {
     scheduled = false;
     const lists = detectLists();
@@ -1349,10 +1386,12 @@
       }
     }
     for (const [container, ui] of Array.from(uis)) {
-      if (!liveContainers.has(container) || !container.isConnected) {
-        ui.destroy();
-        uis.delete(container);
-      }
+      if (liveContainers.has(container) && container.isConnected) continue;
+      // Filtering hides rows with display:none. Keep the existing toolbar if the
+      // list node is still in the dialog, so typing cannot destroy the input.
+      if (container.isConnected && ui.root && ui.root.isConnected && listStillMounted(ui)) continue;
+      ui.destroy();
+      uis.delete(container);
     }
   }
 

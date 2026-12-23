@@ -732,6 +732,55 @@ function rnwVisual(container, virt) {
     assert.ok(!scan || scan.hidden);
   });
 
+  console.log("v1.1.3 search input keeps focus while typing");
+  const focusCache = {
+    updatedAt: Date.now(),
+    complete: true,
+    folders: ["Hacks", "Health", "History", "Israel", "Grok", "Recipes"].map((name) => ({ name })),
+  };
+  dom = makeDom(addFolderHtml(["Hacks", "Health", "History", "Israel"]), "https://x.com/i/bookmarks/add/777", { cache: focusCache });
+  w = dom.window; d = w.document;
+  // Chromium blurs a focused field when an ancestor is moved with insertBefore.
+  const origInsert = w.Node.prototype.insertBefore;
+  w.Node.prototype.insertBefore = function (node, ref) {
+    const active = d.activeElement;
+    const movingFocused = active && node.contains && node.contains(active) && node.isConnected;
+    const ret = origInsert.call(this, node, ref);
+    if (movingFocused && active.blur) active.blur();
+    return ret;
+  };
+  await sleep(350);
+  const focusBar = d.querySelector(".xbff-bar");
+  const focusInput = focusBar.querySelector(".xbff-input");
+  const focusUi = Array.from(w.__xbff.uis.values())[0];
+  focusInput.focus();
+  const typed = ["h", "ha", "hac", "hack", "zzzz", "i"];
+  for (const value of typed) {
+    focusInput.value = value;
+    focusInput.dispatchEvent(new w.Event("input", { bubbles: true }));
+    // Force the refresh path scan() uses when X remounts rows after the filter
+    // changes the list height, then wait for the MutationObserver tick.
+    focusUi.refresh(focusUi.desc);
+    w.__xbff.scan();
+    await sleep(120);
+    ok("typing " + JSON.stringify(value) + " keeps the same focused search box", () => {
+      const barNow = d.querySelector(".xbff-bar");
+      const inputNow = d.querySelector(".xbff-input");
+      assert.strictEqual(d.querySelectorAll(".xbff-bar").length, 1);
+      assert.strictEqual(barNow, focusBar);
+      assert.strictEqual(inputNow, focusInput);
+      assert.ok(inputNow.isConnected);
+      assert.strictEqual(inputNow.value, value);
+      assert.strictEqual(d.activeElement, inputNow);
+      assert.strictEqual(Array.from(w.__xbff.uis.values())[0], focusUi);
+    });
+  }
+  ok("queries that hide All Bookmarks or match nothing still keep one toolbar", () => {
+    assert.ok(d.getElementById("list").classList.contains("xbff-filtering"));
+    assert.strictEqual(d.querySelectorAll(".xbff-bar").length, 1);
+    assert.strictEqual(focusInput.value, "i");
+  });
+
   console.log("\n" + passed + " checks passed" + (process.exitCode ? " (with failures)" : ""));
   process.exit(process.exitCode || 0);
 })();

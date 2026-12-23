@@ -1,6 +1,6 @@
 # X Bookmark Folder Finder
 
-Version 1.1.2
+Version 1.1.3
 
 A small, zero-dependency Manifest V3 extension for Chrome, Edge and Brave on Windows. It makes X's bookmark folder lists easier to use:
 
@@ -9,7 +9,7 @@ A small, zero-dependency Manifest V3 extension for Chrome, Edge and Brave on Win
   - Only matching folders are shown. Unmatched rows, including "All Bookmarks" and "Create a new Bookmark Folder", stay hidden so newly mounted rows cannot flash in at the bottom.
   - **Esc** or the **×** button clears the search. If the box is already empty, Esc closes X's dialog or menu as usual.
   - **Enter** picks the folder when exactly one match is left. That match is outlined in blue.
-  - The box gets focus automatically when the **Add to Folder** dialog opens, so you can start typing straight away.
+  - The box gets focus automatically when the **Add to Folder** dialog opens, so you can start typing straight away. Typing a full query keeps the cursor in the box, including when the search hides "All Bookmarks" or narrows to one match or none.
 - **A–Z sorting**, on by default. The **A–Z** button switches back to X's own order. "All Bookmarks" stays at the top. "Create a new Bookmark Folder" stays at the bottom.
 - **Folder cache**: after the first complete scan, folder names, each folder's circular badge colour, and a folder URL when X exposes one, are saved in the browser's `localStorage` for x.com / twitter.com. The next time you open Add to Folder or the Bookmarks folder menu, the full cached list appears immediately, still sorted A–Z and filterable. Folders that X has not mounted yet are shown as our own rows that match X's native row height, badge and type, without duplicating any folder that is already on screen.
   - If you pick a cached folder that is not mounted yet, the extension gently scrolls until that row appears and then clicks it. A loading animation below the toolbar shows `Finding "Recipes"…` while that happens. On a Bookmarks page or menu, a cached folder URL is opened directly.
@@ -32,7 +32,7 @@ X currently serves two different web layouts, and the extension handles both:
 
 The toolbar is placed inside the dialog, below "Create a new Bookmark Folder" and directly above the folder list.
 
-Version 1.0.0 only recognised the newer `ul > li` layout, so on the classic layout no toolbar appeared. Version 1.0.1 fixes that. Version 1.1.0 adds the folder cache and Reload button. Version 1.1.1 matches cached rows to X's native folder rows and leaves Reload as the only scan button. Version 1.1.2 hides unmatched rows before they can flash in during search, and shows a loading animation while folders are scanned.
+Version 1.0.0 only recognised the newer `ul > li` layout, so on the classic layout no toolbar appeared. Version 1.0.1 fixes that. Version 1.1.0 adds the folder cache and Reload button. Version 1.1.1 matches cached rows to X's native folder rows and leaves Reload as the only scan button. Version 1.1.2 hides unmatched rows before they can flash in during search, and shows a loading animation while folders are scanned. Version 1.1.3 keeps the search box focused while you type.
 
 ## Why it's safe for X's page (React)
 
@@ -52,7 +52,7 @@ Version 1.0.0 only recognised the newer `ul > li` layout, so on the classic layo
    - **Brave:** `brave://extensions`
 3. Turn on **Developer mode** (top right in Chrome and Brave, left side in Edge).
 4. If an older version is already loaded, click **Remove** on its card first (or replace the folder contents and click the reload ↻ icon).
-5. Click **Load unpacked** and select the `x-bookmark-folder-finder` folder (the one that contains `manifest.json`). Check that the card says 1.1.2.
+5. Click **Load unpacked** and select the `x-bookmark-folder-finder` folder (the one that contains `manifest.json`). Check that the card says 1.1.3.
 6. Open x.com and reload the tab. Bookmark a post and choose **Add to folder**, or open **History → Bookmarks** and open the folder menu.
 
 To update, replace the folder contents and click the reload (↻) icon on the extension's card. To remove it, click **Remove**.
