@@ -61,22 +61,60 @@ ok("folderIdFromHref", () => {
   assert.strictEqual(core.folderIdFromHref("/i/history/bookmarks/987?x=1"), "987");
   assert.strictEqual(core.folderIdFromHref("/i/bookmarks/add/55"), null);
 });
+ok("cache parse/merge/replace/missing", () => {
+  const parsed = core.parseCache(JSON.stringify({
+    updatedAt: 10,
+    complete: true,
+    folders: [{ name: "Cars", href: "/i/bookmarks/1" }, { name: "All Bookmarks" }, { name: "cars" }, { name: "Recipes" }],
+  }));
+  assert.strictEqual(parsed.complete, true);
+  assert.deepStrictEqual(parsed.folders.map((f) => f.name), ["Cars", "Recipes"]);
+  assert.ok(core.cacheIsReady(parsed));
+  const merged = core.mergeFolders(parsed, [{ name: "Recipes" }, { name: "Travel", href: "/i/bookmarks/2", color: "rgb(249, 24, 128)" }]);
+  assert.ok(merged.changed);
+  assert.deepStrictEqual(merged.cache.folders.map((f) => f.name), ["Cars", "Recipes", "Travel"]);
+  assert.strictEqual(merged.cache.folders.find((f) => f.name === "Travel").color, "rgb(249, 24, 128)");
+  const replaced = core.replaceFolders([{ name: "Travel" }, { name: "Cars" }]);
+  assert.deepStrictEqual(replaced.folders.map((f) => f.name), ["Travel", "Cars"]);
+  assert.ok(replaced.complete);
+  assert.deepStrictEqual(core.cachedMissing(replaced, ["Cars"]).map((f) => f.name), ["Travel"]);
+  assert.strictEqual(core.counterTextCached(7, 7, "", false, true), "7 folders · cached");
+  assert.strictEqual(core.counterTextCached(2, 7, "a", false, true), "Showing 2 of 7 · cached");
+});
 
 /* ---------------- DOM tests ---------------- */
 
 const EXT = path.join(__dirname, "..");
 const coreSrc = fs.readFileSync(path.join(EXT, "src/core.js"), "utf8");
 const contentSrc = fs.readFileSync(path.join(EXT, "src/content.js"), "utf8");
+const cssSrc = fs.readFileSync(path.join(EXT, "src/styles.css"), "utf8");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function makeDom(html, url) {
+function makeDom(html, url, opts = {}) {
   const dom = new JSDOM("<!doctype html><html><body>" + html + "</body></html>", { url, pretendToBeVisual: true, runScripts: "outside-only" });
   const w = dom.window;
   // jsdom has no layout: pretend everything is rendered.
   w.HTMLElement.prototype.getClientRects = function () { return [{ width: 100, height: 40 }]; };
+  if (opts.cache) w.localStorage.setItem(core.CACHE_STORAGE_KEY, core.serializeCache(opts.cache));
+  const style = w.document.createElement("style");
+  style.textContent = cssSrc;
+  w.document.head.appendChild(style);
   w.eval(coreSrc);
   w.eval(contentSrc);
   return dom;
+}
+
+function cacheOf(win) {
+  return core.parseCache(win.localStorage.getItem(core.CACHE_STORAGE_KEY));
+}
+
+function visibleListNames(container) {
+  return Array.from(container.children)
+    .filter((c) => !c.classList.contains("xbff-hidden"))
+    .filter((c) => c.hasAttribute("data-xbff-cached") || !c.hasAttribute("data-xbff-ui"))
+    .map((c, i) => ({ c, i, o: c.style.order === "" ? i : Number(c.style.order) }))
+    .sort((a, b) => a.o - b.o || a.i - b.i)
+    .map((x) => (x.c.getAttribute("data-xbff-cached") || x.c.textContent || "").trim());
 }
 
 function addFolderHtml(names, opts = {}) {
@@ -117,6 +155,49 @@ function visualOrder(container, selector) {
     .map((el) => (el.textContent || "").trim());
 }
 
+
+/* ---------------- v1.0.1: React-Native-Web layouts ---------------- */
+
+function rnwRow(label, opts = {}) {
+  const role = opts.role || "button";
+  return (
+    '<div role="' + role + '" tabindex="0" style="cursor:pointer"><div style="display:flex;flex-direction:row;padding:12px 16px">' +
+    '<div style="width:40px"><svg></svg></div><div style="flex:1"><div dir="ltr" style="color:rgb(15,20,25)">' + label + "</div></div>" +
+    (label === "All Bookmarks" ? '<div><svg></svg></div>' : "") +
+    "</div></div>"
+  );
+}
+
+function rnwModalHtml(names, opts = {}) {
+  const rows = ["All Bookmarks", ...names];
+  let list;
+  if (opts.virtual) {
+    const h = 52;
+    list =
+      '<div style="position:relative;height:' + (rows.length + 1) * h + 'px" id="virt">' +
+      rows.map((n, i) => '<div data-testid="cellInnerDiv" style="position:absolute;width:100%;transform:translateY(' + i * h + 'px)">' + rnwRow(n, { role: "checkbox" }) + "</div>").join("") +
+      "</div>";
+  } else {
+    list = '<div id="rnwlist" style="display:flex;flex-direction:column">' + rows.map((n) => rnwRow(n)).join("") + "</div>";
+  }
+  return (
+    '<div id="layers"><div role="dialog" aria-modal="true" data-testid="sheetDialog" style="display:flex;flex-direction:column">' +
+    '<div><div role="button" aria-label="Close">×</div><div role="heading"><span>Add to Folder</span></div></div>' +
+    '<div><div role="button" tabindex="0" id="create"><span>Create a new Bookmark Folder</span></div></div>' +
+    '<div id="scroll" style="overflow-y:auto;max-height:400px">' + list + "</div>" +
+    "</div></div>"
+  );
+}
+
+function rnwVisual(container, virt) {
+  const kids = Array.from(container.children).filter((c) => !c.hasAttribute("data-xbff-ui"));
+  return kids
+    .filter((c) => !c.classList.contains("xbff-hidden"))
+    .map((c, i) => ({ c, i, o: c.style.order === "" ? i : Number(c.style.order) }))
+    .sort((a, b) => a.o - b.o || a.i - b.i)
+    .map((x) => x.c.textContent.trim());
+}
+
 (async () => {
   console.log("Add to Folder dialog (jsdom)");
   const names = ["zebra", "Recipes", "apple", "Cars", "Books 10", "Books 2"];
@@ -145,9 +226,17 @@ function visualOrder(container, selector) {
   const type = (v) => { input.value = v; input.dispatchEvent(new w.Event("input", { bubbles: true })); };
   type("book");
   ok("filter hides non-matches, keeps pinned rows, counter", () => {
+    assert.ok(list.classList.contains("xbff-filtering"));
+    // "book" matches Books * and also the special labels that contain "Bookmark".
     assert.deepStrictEqual(visualOrder(list, "button"), ["All Bookmarks", "Books 2", "Books 10", "Create a new Bookmark Folder"]);
     assert.strictEqual(bar.querySelector(".xbff-counter").textContent, "Showing 2 of 6");
   });
+  type("car");
+  ok("filter hides special rows that do not match the query", () => {
+    assert.deepStrictEqual(visualOrder(list, "button"), ["Cars"]);
+    assert.strictEqual(w.getComputedStyle(list.children[0]).display, "none");
+  });
+  type("book");
   type("car");
   let clicked = null;
   d.querySelectorAll("#list button").forEach((b) => b.addEventListener("click", () => { clicked = b.textContent.trim(); }));
@@ -158,6 +247,7 @@ function visualOrder(container, selector) {
     assert.strictEqual(input.value, "");
     assert.strictEqual(bar.querySelector(".xbff-counter").textContent, "6 folders");
     assert.strictEqual(list.querySelectorAll(".xbff-hidden").length, 0);
+    assert.ok(!list.classList.contains("xbff-filtering"));
   });
   bar.querySelector(".xbff-az").click();
   ok("A-Z toggle off restores X's order", () => {
@@ -188,7 +278,7 @@ function visualOrder(container, selector) {
   const mbar = d.querySelector(".xbff-bar");
   ok("toolbar injected above the menu scroll area", () => {
     assert.ok(mbar, "no toolbar");
-    assert.strictEqual(mbar.nextElementSibling, d.getElementById("scroll"));
+    assert.ok(mbar.nextElementSibling === d.getElementById("scroll") || (mbar.nextElementSibling && mbar.nextElementSibling.classList.contains("xbff-scan") && mbar.nextElementSibling.nextElementSibling === d.getElementById("scroll")));
   });
   ok("menu sorted A-Z with All Bookmarks on top", () => {
     assert.deepStrictEqual(visualOrder(group, '[role="menuitemradio"]'), ["All Bookmarks", "Food", "gardening", "Music", "Travel"]);
@@ -241,6 +331,454 @@ function visualOrder(container, selector) {
     const folders = vis.slice(1);
     const sorted = folders.slice().sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }));
     assert.deepStrictEqual(folders, sorted);
+  });
+
+
+  await (async () => {
+  const rnwNames = ["Wisdom", "To Read", "Health", "Funny", "Recipes", "Nick Shirly", "Skills / Interesting..."];
+  const azExpected = ["All Bookmarks", "Funny", "Health", "Nick Shirly", "Recipes", "Skills / Interesting...", "To Read", "Wisdom"];
+
+  console.log("RNW div-based Add to Folder modal (jsdom)");
+  rdom = makeDom(rnwModalHtml(rnwNames), "https://x.com/i/bookmarks");
+  w = rdom.window; d = w.document;
+  await sleep(350);
+  rbar = d.querySelector(".xbff-bar");
+  const scroll = d.getElementById("scroll");
+  ok("RNW: toolbar injected inside the dialog, above the scroll area holding the list", () => {
+    assert.ok(rbar, "no toolbar");
+    assert.ok(d.querySelector('[role="dialog"]').contains(rbar));
+    assert.ok(rbar.nextElementSibling === scroll || (rbar.nextElementSibling && rbar.nextElementSibling.classList.contains("xbff-scan") && rbar.nextElementSibling.nextElementSibling === scroll));
+    const create = d.getElementById("create");
+    assert.ok(create.compareDocumentPosition(rbar) & w.Node.DOCUMENT_POSITION_FOLLOWING, "rbar should be below Create");
+  });
+  ok("RNW: search box auto-focused", () => assert.strictEqual(d.activeElement, rbar.querySelector(".xbff-input")));
+  const rlist = d.getElementById("rnwlist");
+  ok("RNW: folders sorted A-Z with All Bookmarks pinned", () => {
+    assert.deepStrictEqual(rnwVisual(rlist), azExpected);
+  });
+  ok("RNW: DOM nodes not moved", () => {
+    assert.deepStrictEqual(Array.from(rlist.children).map((c) => c.textContent.trim()), ["All Bookmarks", ...rnwNames]);
+  });
+  rinput = rbar.querySelector(".xbff-input");
+  rinput.value = "s"; rinput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok("RNW: filter + counter", () => {
+    // "s" also matches the special "All Bookmarks" label.
+    assert.deepStrictEqual(rnwVisual(rlist), ["All Bookmarks", "Nick Shirly", "Recipes", "Skills / Interesting...", "Wisdom"]);
+    assert.strictEqual(rbar.querySelector(".xbff-counter").textContent, "Showing 4 of 7");
+  });
+  rinput.value = "wisd"; rinput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  rclicked = null;
+  rlist.querySelectorAll('[role="button"]').forEach((b) => b.addEventListener("click", () => { rclicked = b.textContent.trim(); }));
+  rinput.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  ok("RNW: Enter clicks the single matching div row", () => assert.strictEqual(rclicked, "Wisdom"));
+
+  console.log("RNW cellInnerDiv (absolute + translateY) Add to Folder modal (jsdom)");
+  rdom = makeDom(rnwModalHtml(rnwNames, { virtual: true }), "https://x.com/i/bookmarks");
+  w = rdom.window; d = w.document;
+  await sleep(350);
+  rbar = d.querySelector(".xbff-bar");
+  const virt = d.getElementById("virt");
+  ok("virtual: toolbar injected", () => assert.ok(rbar));
+  ok("virtual: flow override applied, rows static, A-Z via CSS order", () => {
+    assert.ok(virt.classList.contains("xbff-flow-override"));
+    assert.ok(Array.from(virt.children).every((c) => c.classList.contains("xbff-flow-item")));
+    assert.strictEqual(rbar.querySelector(".xbff-az").disabled, false);
+    assert.deepStrictEqual(rnwVisual(virt), azExpected);
+  });
+  rinput = rbar.querySelector(".xbff-input");
+  rinput.value = "heal"; rinput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok("virtual: filtering hides rows (display:none, in-flow so no gaps)", () => {
+    assert.deepStrictEqual(rnwVisual(virt), ["Health"]);
+    assert.strictEqual(virt.querySelectorAll(".xbff-hidden").length, 7);
+  });
+  rinput.value = ""; rinput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  rbar.querySelector(".xbff-az").click();
+  ok("virtual: A-Z off and no filter removes flow override (native layout)", () => {
+    assert.ok(!virt.classList.contains("xbff-flow-override"));
+    assert.ok(Array.from(virt.children).every((c) => !c.classList.contains("xbff-flow-item") && c.style.order === ""));
+  });
+  rbar.querySelector(".xbff-az").click();
+  const ui = Array.from(w.__xbff.uis.values())[0];
+  ui.loader = { running: true };
+  ui.apply();
+  ok("virtual: flow override suspended while the gentle loader runs", () => {
+    assert.ok(!virt.classList.contains("xbff-flow-override"));
+    assert.strictEqual(virt.querySelectorAll(".xbff-flow-item").length, 0);
+  });
+  ui.loader = { running: false };
+  ui.apply();
+  ok("virtual: flow override re-applied after loading", () => {
+    assert.ok(virt.classList.contains("xbff-flow-override"));
+    assert.deepStrictEqual(rnwVisual(virt), azExpected);
+  });
+  d.querySelector('[role="dialog"]').remove();
+  await sleep(250);
+  ok("virtual: toolbar removed when dialog closes", () => assert.strictEqual(d.querySelectorAll(".xbff-bar").length, 0));
+
+  console.log("RNW Add to Folder modal with a text checkmark inside the All Bookmarks row (jsdom)");
+  rdom = makeDom(rnwModalHtml(rnwNames).replace('<div><svg></svg></div>', '<div><div dir="ltr">&#10003;</div></div>'), "https://x.com/i/bookmarks");
+  w = rdom.window; d = w.document;
+  await sleep(350);
+  ok("RNW checkmark row: list (not the inside of the row) detected, all folders sorted", () => {
+    assert.ok(d.querySelector(".xbff-bar"), "no toolbar");
+    assert.deepStrictEqual(rnwVisual(d.getElementById("rnwlist")), azExpected.map((n) => (n === "All Bookmarks" ? "All Bookmarks✓" : n)));
+  });
+
+  console.log("RNW Add to Folder modal, All Bookmarks scrolled out of the virtualized list (jsdom)");
+  {
+    const rest = rnwNames;
+    const h = 52;
+    const virtHtml =
+      '<div id="layers"><div role="dialog" aria-modal="true" data-testid="sheetDialog"><div><div role="heading"><span>Add to Folder</span></div></div>' +
+      '<div id="scroll" style="overflow-y:auto"><div id="virt" style="position:relative;height:600px">' +
+      rest.map((n, i) => '<div data-testid="cellInnerDiv" style="position:absolute;width:100%;transform:translateY(' + (i + 3) * h + 'px)">' + rnwRow(n, { role: "checkbox" }) + "</div>").join("") +
+      "</div></div></div></div>";
+    rdom = makeDom(virtHtml, "https://x.com/i/bookmarks");
+    w = rdom.window; d = w.document;
+    await sleep(350);
+    ok("RNW fallback: folder rows found without All Bookmarks and sorted A-Z", () => {
+      assert.ok(d.querySelector(".xbff-bar"), "no toolbar");
+      assert.deepStrictEqual(rnwVisual(d.getElementById("virt")), azExpected.slice(1));
+    });
+  }
+
+  console.log("RNW Bookmarks page folder rlist with div rows (jsdom)");
+  rdom = makeDom(
+    '<main><div id="side"><div><span>All Bookmarks</span></div>' + rnwNames.map((n) => '<div role="link" tabindex="0"><div dir="auto">' + n + "</div></div>").join("") + "</div></main>",
+    "https://x.com/i/bookmarks"
+  );
+  w = rdom.window; d = w.document;
+  await sleep(350);
+  ok("RNW bookmarks page: div rows detected and sorted", () => {
+    assert.ok(d.querySelector(".xbff-bar"), "no toolbar");
+    assert.deepStrictEqual(rnwVisual(d.getElementById("side")), azExpected);
+  });
+
+  })();
+
+  console.log("v1.1.0 folder cache, skip auto-scroll, Reload (jsdom)");
+  const cachedNames = ["zebra", "Recipes", "apple", "Cars", "Books 10", "Books 2", "Hidden Gem"];
+  const seed = { updatedAt: Date.now(), complete: true, folders: cachedNames.map((name) => ({ name })) };
+  dom = makeDom(addFolderHtml(["zebra", "Recipes", "apple"]), "https://x.com/i/bookmarks/add/321", { cache: seed });
+  w = dom.window; d = w.document;
+  await sleep(350);
+  const clist = d.getElementById("list");
+  const cbar = d.querySelector(".xbff-bar");
+  const cui = Array.from(w.__xbff.uis.values())[0];
+  ok("cached open shows Reload and cached counter", () => {
+    assert.ok(cbar.querySelector(".xbff-reload"), "no Reload button");
+    assert.strictEqual(cbar.querySelector(".xbff-load"), null);
+    assert.strictEqual(cbar.querySelector(".xbff-counter").textContent, "7 folders · cached");
+  });
+  ok("cached folders render with mounted rows, A-Z, no duplicates", () => {
+    assert.deepStrictEqual(visibleListNames(clist), [
+      "All Bookmarks", "apple", "Books 2", "Books 10", "Cars", "Hidden Gem", "Recipes", "zebra", "Create a new Bookmark Folder",
+    ]);
+    const labels = visibleListNames(clist);
+    assert.strictEqual(labels.filter((n) => n === "apple").length, 1);
+    assert.strictEqual(clist.querySelectorAll("[data-xbff-cached]").length, 4);
+    const cachedRow = clist.querySelector('[data-xbff-cached="Cars"]');
+    assert.ok(cachedRow.querySelector(".xbff-cached-icon"), "cached row missing badge");
+    assert.ok(cachedRow.querySelector(".xbff-cached-icon svg"), "cached badge missing bookmark icon");
+    assert.strictEqual(cachedRow.querySelector(".xbff-cached-name").textContent, "Cars");
+  });
+  const cinput = cbar.querySelector(".xbff-input");
+  cinput.value = "book"; cinput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok("filter works across mounted and cached-only folders", () => {
+    assert.deepStrictEqual(visibleListNames(clist), ["All Bookmarks", "Books 2", "Books 10", "Create a new Bookmark Folder"]);
+    assert.strictEqual(cbar.querySelector(".xbff-counter").textContent, "Showing 2 of 7 · cached");
+  });
+  cinput.value = ""; cinput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  await sleep(700);
+  ok("cached open skips automatic slow-scroll", () => {
+    assert.ok(!cui.loader || !cui.loader.running);
+    assert.strictEqual(cui.autoLoaded, true);
+  });
+
+  const extra = d.createElement("li");
+  extra.innerHTML = '<button type="button" aria-pressed="false"><span data-slot="xds-list-label">Fresh Folder</span></button>';
+  clist.insertBefore(extra, clist.children[clist.children.length - 1]);
+  await sleep(250);
+  ok("newly seen folder is added to the cache", () => {
+    assert.ok(cacheOf(w).folders.some((f) => f.name === "Fresh Folder"));
+    assert.ok(visibleListNames(clist).includes("Fresh Folder"));
+  });
+
+  // Real row for a cached folder mounts -> placeholder disappears.
+  const gem = d.createElement("li");
+  gem.innerHTML = '<button type="button" aria-pressed="false"><span data-slot="xds-list-label">Hidden Gem</span></button>';
+  clist.insertBefore(gem, clist.children[clist.children.length - 1]);
+  await sleep(250);
+  ok("mounted real row replaces the cached placeholder", () => {
+    assert.strictEqual(clist.querySelectorAll('[data-xbff-cached="Hidden Gem"]').length, 0);
+    assert.strictEqual(visibleListNames(clist).filter((n) => n === "Hidden Gem").length, 1);
+  });
+
+  console.log("v1.1.0 click cached-only folder scrolls to find and clicks the real row");
+  const findSeed = { updatedAt: Date.now(), complete: true, folders: ["Alpha", "Target Folder", "Zulu"].map((name) => ({ name })) };
+  const findDialog =
+    '<div role="dialog" aria-modal="true"><div><h2>Add to Folder</h2></div>' +
+    '<div id="scroll" style="overflow-y:auto;max-height:200px">' +
+    '<ul role="list"><li data-list-group=""><ul role="list" id="list">' +
+    '<li><button type="button"><span data-slot="xds-list-label">All Bookmarks</span></button></li>' +
+    '<li><button type="button" aria-pressed="false"><span data-slot="xds-list-label">Alpha</span></button></li>' +
+    '<li><button type="button"><span data-slot="xds-list-label">Create a new Bookmark Folder</span></button></li>' +
+    "</ul></li></ul></div></div>";
+  dom = makeDom(findDialog, "https://x.com/i/bookmarks/add/999", { cache: findSeed });
+  w = dom.window; d = w.document;
+  await sleep(350);
+  const flist = d.getElementById("list");
+  const fscroll = d.getElementById("scroll");
+  let revealed = false;
+  Object.defineProperty(fscroll, "clientHeight", { value: 200 });
+  Object.defineProperty(fscroll, "scrollHeight", { get: () => (revealed ? 240 : 400) });
+  let fst = 0;
+  Object.defineProperty(fscroll, "scrollTop", {
+    get: () => fst,
+    set: (v) => {
+      fst = Math.max(0, v);
+      if (!revealed && fst > 0) {
+        revealed = true;
+        const li = d.createElement("li");
+        li.innerHTML = '<button type="button" aria-pressed="false"><span data-slot="xds-list-label">Target Folder</span></button>';
+        flist.insertBefore(li, flist.children[flist.children.length - 1]);
+      }
+    },
+  });
+  fscroll.scrollTo = (o) => { fst = o.top; };
+  let foundClick = null;
+  flist.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) foundClick = b.textContent.trim();
+  }, true);
+  const placeholder = flist.querySelector('[data-xbff-cached="Target Folder"]');
+  ok("cached-only Target Folder is shown before it is mounted", () => {
+    assert.ok(placeholder, "no cached placeholder");
+    assert.ok(!Array.from(flist.querySelectorAll("button")).some((b) => b.textContent.trim() === "Target Folder"));
+  });
+  (placeholder.matches("[role='button']") ? placeholder : placeholder.querySelector("[role='button']") || placeholder).click();
+  const waitFind = Date.now();
+  while (Date.now() - waitFind < 4000 && foundClick !== "Target Folder") await sleep(50);
+  await sleep(200);
+  ok("clicking a cached-only folder finds and clicks the mounted row", () => {
+    assert.strictEqual(foundClick, "Target Folder");
+    assert.strictEqual(flist.querySelectorAll('[data-xbff-cached="Target Folder"]').length, 0);
+  });
+
+  console.log("v1.1.0 Reload replaces stale cached folders");
+  const stale = { updatedAt: Date.now(), complete: true, folders: ["Keep Me", "Deleted Folder", "Renamed Old"].map((name) => ({ name })) };
+  dom = makeDom(addFolderHtml(["Keep Me", "Brand New"]), "https://x.com/i/bookmarks/add/654", { cache: stale });
+  w = dom.window; d = w.document;
+  await sleep(350);
+  const reloadList = d.getElementById("list");
+  const reloadBar = d.querySelector(".xbff-bar");
+  ok("stale cache still shows deleted/renamed names until Reload", () => {
+    assert.ok(visibleListNames(reloadList).includes("Deleted Folder"));
+    assert.ok(visibleListNames(reloadList).includes("Brand New"));
+  });
+  reloadBar.querySelector(".xbff-reload").click();
+  await sleep(5000);
+  ok("Reload replaces the cache and drops deleted/renamed folders", () => {
+    const namesNow = cacheOf(w).folders.map((f) => f.name).sort();
+    assert.deepStrictEqual(namesNow, ["Brand New", "Keep Me"]);
+    assert.ok(!visibleListNames(reloadList).includes("Deleted Folder"));
+    assert.ok(!visibleListNames(reloadList).includes("Renamed Old"));
+    assert.ok(cacheOf(w).complete);
+  });
+
+  console.log("v1.1.0 first complete load writes the cache");
+  dom = makeDom(addFolderHtml(["Solo", "Pair"]), "https://x.com/i/bookmarks/add/111");
+  w = dom.window; d = w.document;
+  await sleep(300);
+  const fui = Array.from(w.__xbff.uis.values())[0];
+  fui.startLoading(true);
+  await sleep(5000);
+  ok("first complete load persists folders in localStorage", () => {
+    const c = cacheOf(w);
+    assert.ok(c.complete);
+    assert.deepStrictEqual(c.folders.map((f) => f.name).sort(), ["Pair", "Solo"]);
+  });
+
+  console.log("v1.1.1 cached badge colour and native row chrome");
+  const colorHtml =
+    '<div role="dialog" aria-modal="true"><div role="heading">Add to Folder</div>' +
+    '<ul role="list" id="list">' +
+    '<li><button type="button"><span data-slot="xds-list-label">All Bookmarks</span></button></li>' +
+    '<li><button type="button" aria-pressed="false"><div class="badge" style="width:40px;height:40px;border-radius:50%;background-color:rgb(249, 24, 128)"></div><span data-slot="xds-list-label">Hacks</span></button></li>' +
+    '<li><button type="button"><span data-slot="xds-list-label">Create a new Bookmark Folder</span></button></li>' +
+    "</ul></div>";
+  const colorSeed = {
+    updatedAt: Date.now(),
+    complete: true,
+    folders: [
+      { name: "Hacks" },
+      { name: "Grok", color: "rgb(120, 86, 255)" },
+    ],
+  };
+  dom = makeDom(colorHtml, "https://x.com/i/bookmarks/add/222", { cache: colorSeed });
+  w = dom.window; d = w.document;
+  await sleep(350);
+  ok("cached-only row uses the stored badge colour and native name styling hooks", () => {
+    const grok = d.querySelector('[data-xbff-cached="Grok"]');
+    assert.ok(grok, "no Grok placeholder");
+    assert.strictEqual(grok.querySelector(".xbff-cached-icon").style.background, "rgb(120, 86, 255)");
+    assert.ok(grok.querySelector(".xbff-cached-name"));
+    assert.strictEqual(d.querySelector(".xbff-bar .xbff-load"), null);
+  });
+  const colorUi = Array.from(w.__xbff.uis.values())[0];
+  colorUi.rememberMounted();
+  ok("live row badge colour is written into the cache", () => {
+    const hacks = cacheOf(w).folders.find((f) => f.name === "Hacks");
+    assert.ok(hacks);
+    assert.strictEqual(hacks.color, "rgb(249, 24, 128)");
+  });
+
+  console.log("v1.1.2 opt-in filtering and scan animation");
+  dom = makeDom(addFolderHtml(["zebra", "Recipes", "apple", "Cars"]), "https://x.com/i/bookmarks/add/333", {
+    cache: { updatedAt: Date.now(), complete: true, folders: ["zebra", "Recipes", "apple", "Cars"].map((name) => ({ name })) },
+  });
+  w = dom.window; d = w.document;
+  await sleep(350);
+  const flist2 = d.getElementById("list");
+  const fbar2 = d.querySelector(".xbff-bar");
+  const finput2 = fbar2.querySelector(".xbff-input");
+  finput2.value = "car"; finput2.dispatchEvent(new w.Event("input", { bubbles: true }));
+  const flash = d.createElement("li");
+  flash.innerHTML = '<button type="button" aria-pressed="false"><span data-slot="xds-list-label">Flash Row</span></button>';
+  flist2.appendChild(flash);
+  ok("newly appended unmatched row stays hidden before any observer tick", () => {
+    assert.ok(flist2.classList.contains("xbff-filtering"));
+    assert.ok(!flash.classList.contains("xbff-match"));
+    assert.strictEqual(w.getComputedStyle(flash).display, "none");
+    assert.strictEqual(w.getComputedStyle(flist2.querySelector("li")).display, "none");
+  });
+  await sleep(250);
+  ok("after the observer tick the unmatched row is still hidden and Cars stays matched", () => {
+    assert.ok(flash.classList.contains("xbff-hidden") || !flash.classList.contains("xbff-match"));
+    assert.strictEqual(w.getComputedStyle(flash).display, "none");
+    const cars = Array.from(flist2.children).find((c) => (c.textContent || "").trim() === "Cars");
+    assert.ok(cars.classList.contains("xbff-match"));
+    assert.notStrictEqual(w.getComputedStyle(cars).display, "none");
+  });
+
+  console.log("v1.1.2 loading animation during scan and find");
+  dom = makeDom(addFolderHtml(["Solo", "Pair"]), "https://x.com/i/bookmarks/add/444");
+  w = dom.window; d = w.document;
+  await sleep(300);
+  const scanUi = Array.from(w.__xbff.uis.values())[0];
+  scanUi.startLoading(true);
+  ok("scan animation appears while loading and native rows are suppressed", () => {
+    const scan = d.querySelector(".xbff-scan");
+    assert.ok(scan && !scan.hidden, "scan animation missing");
+    assert.ok(/Loading folders/.test(scan.textContent));
+    assert.ok(d.getElementById("list").classList.contains("xbff-scanning"));
+    const row = d.querySelector("#list > li");
+    assert.strictEqual(w.getComputedStyle(row).opacity, "0");
+  });
+  await sleep(5000);
+  ok("scan animation hides when loading finishes", () => {
+    const scan = d.querySelector(".xbff-scan");
+    assert.ok(!scan || scan.hidden);
+    assert.ok(!d.getElementById("list").classList.contains("xbff-scanning"));
+  });
+
+  const findSeed2 = { updatedAt: Date.now(), complete: true, folders: ["Alpha", "Target Folder"].map((name) => ({ name })) };
+  const findDialog2 =
+    '<div role="dialog" aria-modal="true"><div><h2>Add to Folder</h2></div>' +
+    '<div id="scroll" style="overflow-y:auto;max-height:200px">' +
+    '<ul role="list"><li data-list-group=""><ul role="list" id="list">' +
+    '<li><button type="button"><span data-slot="xds-list-label">All Bookmarks</span></button></li>' +
+    '<li><button type="button" aria-pressed="false"><span data-slot="xds-list-label">Alpha</span></button></li>' +
+    '<li><button type="button"><span data-slot="xds-list-label">Create a new Bookmark Folder</span></button></li>' +
+    "</ul></li></ul></div></div>";
+  dom = makeDom(findDialog2, "https://x.com/i/bookmarks/add/555", { cache: findSeed2 });
+  w = dom.window; d = w.document;
+  await sleep(350);
+  const findList = d.getElementById("list");
+  const findScroll = d.getElementById("scroll");
+  Object.defineProperty(findScroll, "clientHeight", { value: 200 });
+  Object.defineProperty(findScroll, "scrollHeight", { get: () => 400 });
+  let findSt = 0;
+  Object.defineProperty(findScroll, "scrollTop", {
+    get: () => findSt,
+    set: (v) => {
+      findSt = Math.max(0, v);
+      if (findSt > 0 && !findList.querySelector('[data-slot="xds-list-label"]') === false) {
+        if (![...findList.querySelectorAll("[data-slot]")].some((n) => n.textContent === "Target Folder")) {
+          const li = d.createElement("li");
+          li.innerHTML = '<button type="button" aria-pressed="false"><span data-slot="xds-list-label">Target Folder</span></button>';
+          findList.insertBefore(li, findList.children[findList.children.length - 1]);
+        }
+      }
+    },
+  });
+  const targetPh = findList.querySelector('[data-xbff-cached="Target Folder"]');
+  (targetPh.matches("[role='button']") ? targetPh : targetPh.querySelector("[role='button']") || targetPh).click();
+  await sleep(80);
+  ok("finding a cached-only folder shows the scan animation and suppresses flashing rows", () => {
+    const scan = d.querySelector(".xbff-scan");
+    assert.ok(scan && !scan.hidden, "find animation missing");
+    assert.ok(/Finding "Target Folder"/.test(scan.textContent));
+    assert.ok(findList.classList.contains("xbff-scanning"));
+  });
+  const findWait = Date.now();
+  while (Date.now() - findWait < 4000) {
+    const scan = d.querySelector(".xbff-scan");
+    if (scan && scan.hidden) break;
+    await sleep(50);
+  }
+  ok("find animation hides after the target row is clicked", () => {
+    const scan = d.querySelector(".xbff-scan");
+    assert.ok(!scan || scan.hidden);
+  });
+
+  console.log("v1.1.3 search input keeps focus while typing");
+  const focusCache = {
+    updatedAt: Date.now(),
+    complete: true,
+    folders: ["Hacks", "Health", "History", "Israel", "Grok", "Recipes"].map((name) => ({ name })),
+  };
+  dom = makeDom(addFolderHtml(["Hacks", "Health", "History", "Israel"]), "https://x.com/i/bookmarks/add/777", { cache: focusCache });
+  w = dom.window; d = w.document;
+  // Chromium blurs a focused field when an ancestor is moved with insertBefore.
+  const origInsert = w.Node.prototype.insertBefore;
+  w.Node.prototype.insertBefore = function (node, ref) {
+    const active = d.activeElement;
+    const movingFocused = active && node.contains && node.contains(active) && node.isConnected;
+    const ret = origInsert.call(this, node, ref);
+    if (movingFocused && active.blur) active.blur();
+    return ret;
+  };
+  await sleep(350);
+  const focusBar = d.querySelector(".xbff-bar");
+  const focusInput = focusBar.querySelector(".xbff-input");
+  const focusUi = Array.from(w.__xbff.uis.values())[0];
+  focusInput.focus();
+  const typed = ["h", "ha", "hac", "hack", "zzzz", "i"];
+  for (const value of typed) {
+    focusInput.value = value;
+    focusInput.dispatchEvent(new w.Event("input", { bubbles: true }));
+    // Force the refresh path scan() uses when X remounts rows after the filter
+    // changes the list height, then wait for the MutationObserver tick.
+    focusUi.refresh(focusUi.desc);
+    w.__xbff.scan();
+    await sleep(120);
+    ok("typing " + JSON.stringify(value) + " keeps the same focused search box", () => {
+      const barNow = d.querySelector(".xbff-bar");
+      const inputNow = d.querySelector(".xbff-input");
+      assert.strictEqual(d.querySelectorAll(".xbff-bar").length, 1);
+      assert.strictEqual(barNow, focusBar);
+      assert.strictEqual(inputNow, focusInput);
+      assert.ok(inputNow.isConnected);
+      assert.strictEqual(inputNow.value, value);
+      assert.strictEqual(d.activeElement, inputNow);
+      assert.strictEqual(Array.from(w.__xbff.uis.values())[0], focusUi);
+    });
+  }
+  ok("queries that hide All Bookmarks or match nothing still keep one toolbar", () => {
+    assert.ok(d.getElementById("list").classList.contains("xbff-filtering"));
+    assert.strictEqual(d.querySelectorAll(".xbff-bar").length, 1);
+    assert.strictEqual(focusInput.value, "i");
   });
 
   console.log("\n" + passed + " checks passed" + (process.exitCode ? " (with failures)" : ""));

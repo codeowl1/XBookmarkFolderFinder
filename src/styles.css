@@ -11,6 +11,19 @@
   display: none !important;
 }
 
+/* Opt-in search: unmatched children stay hidden even before JS marks them.
+   Newly mounted X rows therefore cannot flash in at the bottom. */
+.xbff-filtering > :not(.xbff-match) {
+  display: none !important;
+}
+
+/* During a scan, keep row layout so X's pagination still sees scrollHeight. */
+.xbff-scanning > :not([data-xbff-ui]),
+.xbff-filtering-scan > :not(.xbff-match) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
 .xbff-single > button,
 .xbff-single[role="menuitemradio"],
 .xbff-single > [role="menuitemradio"],
@@ -54,6 +67,7 @@ li.xbff-single > a {
 .xbff-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -204,6 +218,46 @@ li.xbff-single > a {
   to { transform: rotate(360deg); }
 }
 
+.xbff-scan {
+  --xbff-scan-fg: var(--x-fg-secondary, #536471);
+  --xbff-scan-bg: var(--x-bg-primary, transparent);
+  --xbff-scan-accent: var(--x-blue-500, #1d9bf0);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 16px 12px;
+  color: var(--xbff-scan-fg);
+  background: var(--xbff-scan-bg);
+  font-family: TwitterChirp, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.xbff-scan[hidden] {
+  display: none;
+}
+
+.xbff-scan.xbff-dark {
+  --xbff-scan-fg: var(--x-fg-secondary, #71767b);
+  --xbff-scan-bg: var(--x-bg-primary, #000);
+}
+
+.xbff-scan-spinner {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--xbff-scan-accent);
+  border-right-color: transparent;
+  animation: xbff-spin 0.7s linear infinite;
+}
+
+.xbff-scan-label {
+  min-width: 0;
+}
+
 
 /* Fallbacks when X's theme variables are unavailable */
 .xbff-bar.xbff-dark {
@@ -212,4 +266,120 @@ li.xbff-single > a {
   --xbff-bg: var(--x-bg-inputs, rgba(255, 255, 255, 0.08));
   --xbff-border: var(--x-border-normal, rgba(255, 255, 255, 0.2));
   --xbff-hover: var(--x-hover-subtle, rgba(255, 255, 255, 0.08));
+}
+
+/* React-Native-Web lists whose rows are position:absolute + translateY
+   (cellInnerDiv). Put them back into normal flow so CSS order can sort them
+   and filtered-out rows leave no blank gaps. Removed while auto-loading. */
+.xbff-flow-override {
+  display: flex !important;
+  flex-direction: column !important;
+  position: relative !important;
+  min-height: 0 !important;
+  height: auto !important;
+}
+
+.xbff-flow-item {
+  position: static !important;
+  transform: none !important;
+  width: 100% !important;
+  top: auto !important;
+}
+
+/* Keep the toolbar visible if the list scrolls. Scoped to our bar only. */
+.xbff-bar.xbff-bar--add {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--x-bg-primary, transparent);
+}
+
+.xbff-bar.xbff-bar--add.xbff-dark {
+  background: var(--x-bg-primary, #000);
+}
+
+/* Cached-only folder rows: our own nodes, never X's React rows.
+   Geometry matches X's ~64px folder rows with a 40px circular badge. */
+.xbff-cached-row {
+  --xbff-row-fg: var(--x-fg-primary, #0f1419);
+  --xbff-row-hover: var(--x-hover-subtle, rgba(0, 0, 0, 0.05));
+  --xbff-row-line: var(--x-border-normal, rgba(0, 0, 0, 0.12));
+  --xbff-badge-fallback: #536471;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 64px;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+  color: var(--xbff-row-fg);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--xbff-row-line);
+  text-align: left;
+  font-family: TwitterChirp, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+.xbff-cached-row.xbff-dark {
+  --xbff-row-fg: var(--x-fg-primary, #e7e9ea);
+  --xbff-row-hover: var(--x-hover-subtle, rgba(255, 255, 255, 0.08));
+  --xbff-row-line: var(--x-border-normal, rgba(255, 255, 255, 0.12));
+}
+
+.xbff-cached-hit,
+.xbff-cached-row[role="button"] {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 64px;
+  padding: 12px 16px;
+}
+
+.xbff-cached-row:hover,
+.xbff-cached-hit:hover {
+  background: var(--xbff-row-hover);
+}
+
+.xbff-cached-icon {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--xbff-badge-fallback);
+}
+
+.xbff-cached-icon svg {
+  width: 20px;
+  height: 20px;
+  fill: #fff;
+}
+
+.xbff-cached-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--xbff-row-fg);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 20px;
+}
+
+.xbff-cached-row.xbff-single {
+  outline: 2px solid var(--x-blue-500, #1d9bf0);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+
+li.xbff-cached-wrap {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
