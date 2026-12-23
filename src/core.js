@@ -102,8 +102,112 @@
     return m ? m[1] : null;
   }
 
+  const CACHE_STORAGE_KEY = "xbff.folders.v1";
+
+  function emptyCache() {
+    return { updatedAt: 0, complete: false, folders: [] };
+  }
+
+  function folderRecord(entry) {
+    const name = String(entry && entry.name != null ? entry.name : entry || "").trim();
+    if (!name || isSpecialLabel(name)) return null;
+    const rec = { name };
+    if (entry && entry.href) rec.href = String(entry.href);
+    return rec;
+  }
+
+  function parseCache(raw) {
+    try {
+      const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+      if (!data || !Array.isArray(data.folders)) return emptyCache();
+      const folders = [];
+      const seen = new Set();
+      for (const f of data.folders) {
+        const rec = folderRecord(f);
+        if (!rec) continue;
+        const key = normalize(rec.name);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        folders.push(rec);
+      }
+      return {
+        updatedAt: Number(data.updatedAt) || 0,
+        complete: !!data.complete && folders.length > 0,
+        folders,
+      };
+    } catch (e) {
+      return emptyCache();
+    }
+  }
+
+  function serializeCache(cache) {
+    const c = parseCache(cache);
+    return JSON.stringify({ updatedAt: c.updatedAt || 0, complete: !!c.complete, folders: c.folders });
+  }
+
+  function cacheIsReady(cache) {
+    const c = parseCache(cache);
+    return c.complete && c.folders.length > 0;
+  }
+
+  function seenRecords(seen) {
+    const out = [];
+    const keys = new Set();
+    for (const s of seen || []) {
+      const rec = folderRecord(s);
+      if (!rec) continue;
+      const key = normalize(rec.name);
+      if (keys.has(key)) continue;
+      keys.add(key);
+      out.push(rec);
+    }
+    return out;
+  }
+
+  // Add newly seen folders. Existing names stay; href is filled in when found.
+  function mergeFolders(cache, seen, now) {
+    const c = parseCache(cache);
+    const byKey = new Map(c.folders.map((f) => [normalize(f.name), { name: f.name, href: f.href }]));
+    let changed = false;
+    for (const rec of seenRecords(seen)) {
+      const key = normalize(rec.name);
+      const prev = byKey.get(key);
+      if (!prev) {
+        byKey.set(key, rec);
+        changed = true;
+      } else if (rec.href && prev.href !== rec.href) {
+        prev.href = rec.href;
+        changed = true;
+      }
+    }
+    return {
+      changed,
+      cache: {
+        updatedAt: changed ? now || Date.now() : c.updatedAt,
+        complete: c.complete,
+        folders: Array.from(byKey.values()).map((f) => (f.href ? { name: f.name, href: f.href } : { name: f.name })),
+      },
+    };
+  }
+
+  // Replace the cache with a full scan (Reload / first complete load).
+  function replaceFolders(seen, now) {
+    return { updatedAt: now || Date.now(), complete: true, folders: seenRecords(seen) };
+  }
+
+  function cachedMissing(cache, mountedNames) {
+    const mounted = new Set((mountedNames || []).map((n) => normalize(n)));
+    return parseCache(cache).folders.filter((f) => !mounted.has(normalize(f.name)));
+  }
+
+  function counterTextCached(visible, total, query, stillLoading, cached) {
+    const base = counterText(visible, total, query, stillLoading);
+    return cached && !stillLoading ? base + " · cached" : base;
+  }
+
   return {
     SPECIAL_LABELS,
+    CACHE_STORAGE_KEY,
     normalize,
     isSpecialLabel,
     matches,
@@ -111,6 +215,14 @@
     computeOrder,
     filterItems,
     counterText,
+    counterTextCached,
     folderIdFromHref,
+    emptyCache,
+    parseCache,
+    serializeCache,
+    cacheIsReady,
+    mergeFolders,
+    replaceFolders,
+    cachedMissing,
   };
 });

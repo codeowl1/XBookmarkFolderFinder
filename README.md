@@ -1,6 +1,6 @@
 # X Bookmark Folder Finder
 
-Version 1.0.1
+Version 1.1.0
 
 A small, zero-dependency Manifest V3 extension for Chrome, Edge and Brave on Windows. It makes X's bookmark folder lists easier to use:
 
@@ -10,9 +10,13 @@ A small, zero-dependency Manifest V3 extension for Chrome, Edge and Brave on Win
   - **Enter** picks the folder when exactly one match is left. That match is outlined in blue.
   - The box gets focus automatically when the **Add to Folder** dialog opens, so you can start typing straight away.
 - **A–Z sorting**, on by default. The **A–Z** button switches back to X's own order. "All Bookmarks" stays at the top. "Create a new Bookmark Folder" stays at the bottom.
-- **Load all**: when a list opens, the extension gently scrolls it down in small steps (about 140 px every 200 ms). It waits while X shows a loading spinner, and stops once nothing new appears after several checks at the bottom. Then it scrolls smoothly back to the top. A small status pill shows `Loading folders… (18)` and then `57 folders loaded`.
+- **Folder cache**: after the first complete scan, folder names (and a folder URL when X exposes one) are saved in the browser's `localStorage` for x.com / twitter.com. The next time you open Add to Folder or the Bookmarks folder menu, the full cached list appears immediately, still sorted A–Z and filterable. Folders that X has not mounted yet are shown as our own rows, without duplicating any folder that is already on screen.
+  - If you pick a cached folder that is not mounted yet, the extension gently scrolls until that row appears and then clicks it (`Finding "Recipes"…`). On a Bookmarks page or menu, a cached folder URL is opened directly.
+  - Newly seen folders (for example a folder you just created) are added to the cache as soon as they show up in X's list.
+- **Load all**: on the first visit, when the cache is empty, the extension gently scrolls the list down in small steps (about 140 px every 200 ms). It waits while X shows a loading spinner, and stops once nothing new appears after several checks at the bottom. Then it scrolls smoothly back to the top and saves the complete folder list. A small status pill shows `Loading folders… (18)` and then `57 folders loaded`.
   - If you scroll, click or use the arrow/Page keys yourself, the automatic scrolling stops straight away.
-  - Click **Load all** to run it again at any time.
+  - Later opens skip this automatic scroll when a cache already exists. Click **Load all** to load any still-unmounted folders without replacing the cache.
+- **Reload**: re-scans every folder from X with the same gentle scroll, then replaces the cache with the fresh list. Use this after creating, renaming or deleting folders so stale names disappear. The counter shows the cached state, for example `42 folders · cached`.
 
 ## Where it works
 
@@ -27,14 +31,15 @@ X currently serves two different web layouts, and the extension handles both:
 
 The toolbar is placed inside the dialog, below "Create a new Bookmark Folder" and directly above the folder list.
 
-Version 1.0.0 only recognised the newer `ul > li` layout, so on the classic layout no toolbar appeared. Version 1.0.1 fixes that.
+Version 1.0.0 only recognised the newer `ul > li` layout, so on the classic layout no toolbar appeared. Version 1.0.1 fixes that. Version 1.1.0 adds the folder cache and Reload button.
 
 ## Why it's safe for X's page (React)
 
 - It **never moves, removes or re-parents** X's folder rows. Sorting uses the CSS `order` property on each row, with the list turned into a vertical flex column. Filtering uses a CSS class that hides rows. React still sees its rows in their original DOM order.
 - The toolbar is added as a **sibling next to** X's list, not inside it. If X redraws and removes it, the extension puts it back.
+- Cached-only rows are our own elements, marked so they are never treated as X's React rows. As soon as X mounts the real row for that folder, the placeholder is removed.
 - Some classic lists are virtualized: each row is `position: absolute` and placed with `transform: translateY(...)`. On those lists, while A–Z sorting or a search is active, the extension switches the rows to normal vertical flow with CSS only. The rows then sort with CSS `order`, and hidden rows leave no blank gaps. While the gentle loader is scrolling, it switches back to X's native layout so X's scroll height and loading keep working, and it restores the sorted layout when loading finishes. With A–Z off and no search, X's native layout is left alone.
-- It asks for **no permissions**: no background script, no storage, no network access. It only runs on `https://x.com/*` and `https://twitter.com/*`.
+- It asks for **no permissions**: no background script and no network access. The folder cache is kept in the page's own `localStorage` on `https://x.com/*` and `https://twitter.com/*`.
 - Colours come from X's own theme variables, so the toolbar follows Light, Dim and Lights Out.
 
 ## Install (Windows)
@@ -45,8 +50,8 @@ Version 1.0.0 only recognised the newer `ul > li` layout, so on the classic layo
    - **Edge:** `edge://extensions`
    - **Brave:** `brave://extensions`
 3. Turn on **Developer mode** (top right in Chrome and Brave, left side in Edge).
-4. If version 1.0.0 is already loaded, click **Remove** on its card first (or replace the folder contents and click the reload ↻ icon).
-5. Click **Load unpacked** and select the `x-bookmark-folder-finder` folder (the one that contains `manifest.json`). Check that the card says 1.0.1.
+4. If an older version is already loaded, click **Remove** on its card first (or replace the folder contents and click the reload ↻ icon).
+5. Click **Load unpacked** and select the `x-bookmark-folder-finder` folder (the one that contains `manifest.json`). Check that the card says 1.1.0.
 6. Open x.com and reload the tab. Bookmark a post and choose **Add to folder**, or open **History → Bookmarks** and open the folder menu.
 
 To update, replace the folder contents and click the reload (↻) icon on the extension's card. To remove it, click **Remove**.
@@ -61,7 +66,7 @@ To update, replace the folder contents and click the reload (↻) icon on the ex
 
 - `manifest.json`: Manifest V3, content scripts only
 - `src/core.js`: sorting, filtering and matching helpers
-- `src/content.js`: finds the lists, adds the toolbar, runs the gentle loader
+- `src/content.js`: finds the lists, adds the toolbar, caches folders, runs the gentle loader and Reload
 - `src/styles.css`: toolbar styling that follows X's themes
 - `icons/`: 16, 48 and 128 px icons
 - `test/test.js`: sanity tests (`node test/test.js`, needs the `jsdom` package)

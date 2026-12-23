@@ -16,7 +16,11 @@
  * React safety: folder rows are never moved, removed or re-parented. Sorting is
  * done with CSS flex "order" on the row's wrapper, filtering with a CSS class
  * that sets display:none. Our toolbar is inserted as a sibling of X's own
- * elements and re-inserted if X removes it.
+ * elements and re-inserted if X removes it. Cached-only folder rows are our
+ * own nodes (data-xbff-ui) and are removed as soon as X mounts the real row.
+ *
+ * v1.1.0 caches the folder list in localStorage so later opens skip the
+ * automatic slow-scroll. Reload re-scans every folder and replaces the cache.
  */
 (function () {
   "use strict";
@@ -27,7 +31,7 @@
   if (!core) return;
 
   const UI_ATTR = "data-xbff-ui";
-  const VERSION = "1.0.1";
+  const VERSION = "1.1.0";
 
   /* ------------------------------------------------------------------ */
   /* Small DOM utilities                                                 */
@@ -86,6 +90,37 @@
     const spinners = scope.querySelectorAll('[role="progressbar"], [aria-busy="true"]');
     for (const s of spinners) if (!isOurs(s) && isVisible(s)) return true;
     return false;
+  }
+
+  function hrefOf(row) {
+    if (!row) return null;
+    const a = row.matches && row.matches("a[href]") ? row : row.querySelector && row.querySelector("a[href]");
+    const href = a && a.getAttribute("href");
+    return href && core.folderIdFromHref(href) ? href : null;
+  }
+
+  function readCache() {
+    try {
+      return core.parseCache(window.localStorage.getItem(core.CACHE_STORAGE_KEY));
+    } catch (e) {
+      return core.emptyCache();
+    }
+  }
+
+  function writeCache(cache) {
+    try {
+      window.localStorage.setItem(core.CACHE_STORAGE_KEY, core.serializeCache(cache));
+    } catch (e) {}
+  }
+
+  function mountedFolderRecords(items) {
+    return (items || [])
+      .filter((it) => !it.special)
+      .map((it) => {
+        const rec = { name: it.name };
+        if (it.href) rec.href = it.href;
+        return rec;
+      });
   }
 
   /* ------------------------------------------------------------------ */
@@ -243,7 +278,15 @@
       if (isOurs(row) || isIgnorableChild(row)) continue;
       const name = rowName(row);
       if (!name) continue;
-      items.push({ el: clickableIn(row), wrapper: row, name, special: core.isSpecialLabel(name), key: row, index: items.length });
+      items.push({
+        el: clickableIn(row),
+        wrapper: row,
+        name,
+        href: hrefOf(row),
+        special: core.isSpecialLabel(name),
+        key: row,
+        index: items.length,
+      });
     }
     return items;
   }
@@ -302,7 +345,7 @@
         if (!looksLikeFolderList) continue;
         const items = rows.map((r, i) => {
           const name = labelOf(r.btn);
-          return { el: r.btn, wrapper: r.li, name, special: core.isSpecialLabel(name), key: r.li, index: i };
+          return { el: r.btn, wrapper: r.li, name, href: hrefOf(r.btn) || hrefOf(r.li), special: core.isSpecialLabel(name), key: r.li, index: i };
         });
         out.push({ kind: "add", container: ul, root: dlg, items, scrollHint: ul });
         matchedDialogs.add(dlg);
@@ -336,7 +379,7 @@
         if (seen.has(wrapper)) continue;
         seen.add(wrapper);
         const name = labelOf(r);
-        items.push({ el: r, wrapper, name, special: core.isSpecialLabel(name), key: wrapper, index: items.length });
+        items.push({ el: r, wrapper, name, href: hrefOf(r) || hrefOf(wrapper), special: core.isSpecialLabel(name), key: wrapper, index: items.length });
       }
       if (!items.length) continue;
       const inHistory = /^\/i\/(history|bookmarks)/.test(location.pathname);
@@ -446,7 +489,11 @@
       this.touched = new Set();
       this.userTookOver = false;
       this.loader = null;
+      this.finder = null;
       this.autoLoaded = false;
+      this.reloading = false;
+      this.seenDuringLoad = new Map();
+      this.placeholders = new Map();
       this.lastSignature = "";
       this.singleMatch = null;
       this.build();
@@ -486,7 +533,12 @@
       this.azBtn = makeButton("xbff-btn xbff-az", "A–Z", "Sorted A–Z (click for X's order)");
       this.azBtn.setAttribute("aria-pressed", "true");
       this.loadBtn = makeButton("xbff-btn xbff-load", "Load all", "Gently scroll the list so every folder loads");
-      row.append(box, this.azBtn, this.loadBtn);
+      this.reloadBtn = makeButton(
+        "xbff-btn xbff-reload",
+        "Reload",
+        "Re-scan every folder from X and replace the cached list (use after creating, renaming or deleting folders)"
+      );
+      row.append(box, this.azBtn, this.loadBtn, this.reloadBtn);
 
       const meta = document.createElement("div");
       meta.className = "xbff-meta";
@@ -543,7 +595,12 @@
       });
       this.loadBtn.addEventListener("click", () => {
         this.userTookOver = false;
+        this.reloading = false;
         this.startLoading(true);
+      });
+      this.reloadBtn.addEventListener("click", () => {
+        this.userTookOver = false;
+        this.startReload();
       });
     }
 
@@ -634,18 +691,128 @@
       this.apply();
     }
 
+    cacheReady() {
+      return core.cacheIsReady(readCache());
+    }
+
+    rememberMounted() {
+      if (this.loader && this.loader.running) {
+        for (const rec of mountedFolderRecords(this.desc.items)) {
+          this.seenDuringLoad.set(core.normalize(rec.name), rec);
+        }
+      }
+      if (!this.cacheReady()) return;
+      const merged = core.mergeFolders(readCache(), mountedFolderRecords(this.desc.items));
+      if (merged.changed) writeCache(merged.cache);
+    }
+
+    saveCompleteCache(records) {
+      writeCache(core.replaceFolders(records));
+    }
+
+    displayItems() {
+      const mounted = this.desc.items || [];
+      const loading = !!((this.loader && this.loader.running) || (this.finder && this.finder.running));
+      if (loading || !this.cacheReady()) return mounted.slice();
+      const missing = core.cachedMissing(
+        readCache(),
+        mounted.filter((it) => !it.special).map((it) => it.name)
+      );
+      const extras = missing.map((f, i) => {
+        const ph = this.ensurePlaceholder(f);
+        return {
+          el: ph.el,
+          wrapper: ph.wrapper,
+          name: f.name,
+          href: f.href || null,
+          special: false,
+          cached: true,
+          key: ph.wrapper,
+          index: 10000 + i,
+        };
+      });
+      const top = [];
+      const folders = [];
+      const bottom = [];
+      const firstFolder = mounted.findIndex((it) => !it.special);
+      mounted.forEach((it, i) => {
+        if (!it.special) folders.push(it);
+        else if (firstFolder === -1 || i < firstFolder) top.push(it);
+        else bottom.push(it);
+      });
+      return top.concat(folders, extras, bottom);
+    }
+
+    ensurePlaceholder(folder) {
+      const key = core.normalize(folder.name);
+      let ph = this.placeholders.get(key);
+      if (ph && ph.wrapper.isConnected) {
+        ph.el.querySelector(".xbff-cached-name").textContent = folder.name;
+        return ph;
+      }
+      const wrapTag = this.container && this.container.tagName === "UL" ? "li" : "div";
+      const wrapper = document.createElement(wrapTag);
+      wrapper.setAttribute(UI_ATTR, "");
+      wrapper.className = wrapTag === "li" ? "xbff-cached-wrap xbff-cached-row" : "xbff-cached-row";
+      wrapper.setAttribute("data-xbff-cached", folder.name);
+      const el = document.createElement("div");
+      el.className = "xbff-cached-hit";
+      el.setAttribute("role", "button");
+      el.tabIndex = 0;
+      const label = document.createElement("span");
+      label.className = "xbff-cached-name";
+      label.textContent = folder.name;
+      el.appendChild(label);
+      if (wrapTag === "li") wrapper.appendChild(el);
+      else {
+        wrapper.setAttribute("role", "button");
+        wrapper.tabIndex = 0;
+        wrapper.appendChild(label);
+      }
+      const clickTarget = wrapTag === "li" ? el : wrapper;
+      const activate = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.activateFolder({ name: folder.name, href: folder.href, cached: true, el: clickTarget, wrapper });
+      };
+      clickTarget.addEventListener("click", activate);
+      clickTarget.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          activate(e);
+        }
+      });
+      this.container.appendChild(wrapper);
+      ph = { wrapper, el: clickTarget };
+      this.placeholders.set(key, ph);
+      return ph;
+    }
+
+    prunePlaceholders(keepKeys) {
+      for (const [key, ph] of Array.from(this.placeholders)) {
+        if (keepKeys && keepKeys.has(key) && ph.wrapper.isConnected) continue;
+        ph.wrapper.remove();
+        this.placeholders.delete(key);
+      }
+    }
+
     apply() {
       const desc = this.desc;
       if (!desc || !this.container.isConnected) return;
       this.updateTheme();
-      const items = desc.items;
+      this.rememberMounted();
       const container = this.container;
+      const mounted = desc.items;
+      const loading = !!((this.loader && this.loader.running) || (this.finder && this.finder.running));
+      const items = this.displayItems();
+      const keep = new Set(items.filter((it) => it.cached).map((it) => core.normalize(it.name)));
+      this.prunePlaceholders(keep);
 
       // Once a list has been seen virtualized it stays virtualized: while the
       // flow override is active the rows compute to position: static, so a later
       // apply() must not mistake them for normal rows (this happened right after
       // the gentle loader finished and undid the override).
-      const seenVirtual = items.some((it) => {
+      const seenVirtual = mounted.some((it) => {
         if (it.wrapper.classList.contains("xbff-flow-item")) return true;
         const ip = it.wrapper.style && it.wrapper.style.position;
         if (ip === "absolute" || ip === "fixed") return true;
@@ -655,17 +822,17 @@
       if (seenVirtual) this.wasVirtualized = true;
       const virtualized = seenVirtual || !!this.wasVirtualized;
       this.virtualized = virtualized;
-      const loading = !!(this.loader && this.loader.running);
       const filtering = !!core.normalize(this.query);
+      const showingCached = items.some((it) => it.cached);
       // Absolutely positioned (RNW cellInnerDiv) rows: switch them to normal
       // flow so CSS order sorts them and hidden rows leave no blank gaps.
       // Suspended while the gentle loader scrolls, so X's native layout and
       // pagination keep working.
-      const flow = virtualized && !loading && (this.az || filtering);
+      const flow = virtualized && !loading && (this.az || filtering || showingCached);
       container.classList.toggle("xbff-flow-override", flow);
-      container.classList.toggle("xbff-flex-col", !virtualized);
+      container.classList.toggle("xbff-flex-col", !virtualized || showingCached);
       const canSort = !virtualized || flow;
-      for (const it of items) it.wrapper.classList.toggle("xbff-flow-item", flow);
+      for (const it of mounted) it.wrapper.classList.toggle("xbff-flow-item", flow);
 
       const orders = core.computeOrder(items, this.az && canSort);
       const live = new Set();
@@ -675,7 +842,7 @@
         this.touched.add(w);
         if (this.az && canSort) w.style.setProperty("order", String(orders.get(it.key)));
         else w.style.removeProperty("order");
-        const hide = filtering && (!virtualized || flow) && !it.special && !core.matches(it.name, this.query);
+        const hide = filtering && (!virtualized || flow || it.cached) && !it.special && !core.matches(it.name, this.query);
         w.classList.toggle("xbff-hidden", hide);
         w.classList.remove("xbff-single");
       }
@@ -695,31 +862,72 @@
       }
 
       const { total, visible } = core.filterItems(items, this.query);
-      this.counter.textContent = core.counterText(visible.length, total, this.query, loading);
+      const cached = this.cacheReady() && !loading;
+      this.counter.textContent = core.counterTextCached(visible.length, total, this.query, loading, cached);
       this.singleMatch = filtering && visible.length === 1 ? visible[0] : null;
       if (this.singleMatch) this.singleMatch.wrapper.classList.add("xbff-single");
       this.azBtn.disabled = false;
+    }
+
+    findMounted(name) {
+      const want = core.normalize(name);
+      return (this.desc.items || []).find((it) => !it.special && core.normalize(it.name) === want) || null;
+    }
+
+    activateFolder(item) {
+      if (!item) return;
+      const mounted = this.findMounted(item.name);
+      if (mounted) {
+        try {
+          mounted.wrapper.scrollIntoView({ block: "nearest" });
+        } catch (e) {}
+        mounted.el.click();
+        return;
+      }
+      const href = item.href;
+      if (href && this.kind !== "add" && core.folderIdFromHref(href)) {
+        window.location.assign(href);
+        return;
+      }
+      this.startFind(item.name);
     }
 
     activateSingleMatch() {
       this.apply();
       const m = this.singleMatch;
       if (!m) return;
-      try {
-        m.wrapper.scrollIntoView({ block: "nearest" });
-      } catch (e) {}
-      m.el.click();
+      this.activateFolder(m);
     }
 
     /* ---------------- gentle loader ---------------- */
 
     startLoading(manual) {
+      if (this.finder && this.finder.running) this.finder.stop("loader");
       if (this.loader && this.loader.running) return;
-      if (!manual && (this.autoLoaded || this.userTookOver)) return;
+      if (!manual && (this.autoLoaded || this.userTookOver || this.cacheReady())) return;
       const hint = this.desc.scrollHint || this.container;
       const scroller = findScrollable(hint, this.root);
+      this.seenDuringLoad = new Map();
       this.loader = new GentleLoader(this, scroller);
       this.loader.start();
+    }
+
+    startReload() {
+      if (this.finder && this.finder.running) this.finder.stop("reload");
+      if (this.loader && this.loader.running) this.loader.stop("reload");
+      this.reloading = true;
+      this.autoLoaded = false;
+      this.userTookOver = false;
+      this.startLoading(true);
+    }
+
+    startFind(name) {
+      if (this.loader && this.loader.running) this.loader.stop("find");
+      if (this.finder && this.finder.running) this.finder.stop("restart");
+      const hint = this.desc.scrollHint || this.container;
+      const scroller = findScrollable(hint, this.root);
+      this.finder = new FolderFinder(this, scroller, name);
+      this.finder.start();
     }
 
     folderCount() {
@@ -738,7 +946,9 @@
 
     destroy() {
       if (this.loader && typeof this.loader.stop === "function") this.loader.stop("destroy");
+      if (this.finder && typeof this.finder.stop === "function") this.finder.stop("destroy");
       this.bar.remove();
+      this.prunePlaceholders(null);
       for (const w of this.touched) {
         w.classList.remove("xbff-hidden", "xbff-single", "xbff-flow-item");
         w.style.removeProperty("order");
@@ -776,7 +986,10 @@
       window.addEventListener("touchmove", this.onUser, { capture: true, passive: true });
       window.addEventListener("keydown", this.onUser, true);
       window.addEventListener("pointerdown", this.onUser, true);
-      this.ui.setStatus("Loading folders… (" + this.ui.folderCount() + ")", true);
+      this.ui.setStatus(
+        (this.ui.reloading ? "Reloading folders… (" : "Loading folders… (") + this.ui.folderCount() + ")",
+        true
+      );
       this.ui.apply();
       this.timer = setTimeout(() => this.tick(), STEP_MS);
     }
@@ -812,7 +1025,7 @@
       const grew = count !== this.lastCount || m.height !== this.lastHeight;
       this.lastCount = count;
       this.lastHeight = m.height;
-      ui.setStatus("Loading folders… (" + count + ")", true);
+      ui.setStatus((ui.reloading ? "Reloading folders… (" : "Loading folders… (") + count + ")", true);
 
       if (Date.now() - this.started > MAX_MS) return this.finish();
 
@@ -835,22 +1048,162 @@
       this.timer = setTimeout(() => this.tick(), spinner || grew ? STEP_MS + 150 : STEP_MS);
     }
 
+    collected() {
+      const map = this.ui.seenDuringLoad || new Map();
+      for (const rec of mountedFolderRecords(this.ui.desc.items)) {
+        map.set(core.normalize(rec.name), rec);
+      }
+      return Array.from(map.values());
+    }
+
     finish() {
       const sc = this.scroller && this.scroller.isConnected ? this.scroller : null;
+      const records = this.collected();
+      const replace = this.ui.reloading || !this.ui.cacheReady();
       this.stop("done");
       this.ui.autoLoaded = true;
-      try {
-        if (sc) sc.scrollTo({ top: 0, behavior: "smooth" });
-        else window.scrollTo({ top: window.scrollX, behavior: "smooth" });
-      } catch (e) {
-        if (sc) sc.scrollTop = 0;
+      this.ui.reloading = false;
+      if (records.length) {
+        if (replace) this.ui.saveCompleteCache(records);
+        else {
+          const merged = core.mergeFolders(readCache(), records);
+          if (merged.changed) writeCache(merged.cache);
+        }
       }
-      const n = this.ui.folderCount();
+      try {
+        if (sc && typeof sc.scrollTo === "function") sc.scrollTo({ top: 0, behavior: "smooth" });
+        else if (sc) sc.scrollTop = 0;
+        else window.scrollTo(window.scrollX, 0);
+      } catch (e) {
+        try {
+          if (sc) sc.scrollTop = 0;
+          else window.scrollTo(window.scrollX, 0);
+        } catch (e2) {}
+      }
+      const n = replace ? records.length : this.ui.displayItems().filter((it) => !it.special).length;
       this.ui.setStatus(n + (n === 1 ? " folder" : " folders") + " loaded", false);
       setTimeout(() => {
         if (!this.running) this.ui.setStatus("");
       }, 2500);
       this.ui.apply();
+    }
+
+    stop(reason) {
+      if (!this.running) return;
+      this.running = false;
+      clearTimeout(this.timer);
+      window.removeEventListener("wheel", this.onUser, true);
+      window.removeEventListener("touchmove", this.onUser, true);
+      window.removeEventListener("keydown", this.onUser, true);
+      window.removeEventListener("pointerdown", this.onUser, true);
+      if (reason === "user") {
+        const records = this.collected();
+        if (records.length && this.ui.cacheReady() && !this.ui.reloading) {
+          const merged = core.mergeFolders(readCache(), records);
+          if (merged.changed) writeCache(merged.cache);
+        }
+        this.ui.reloading = false;
+        this.ui.setStatus("");
+      }
+      if (reason !== "done") this.ui.reloading = false;
+      this.ui.apply();
+    }
+  }
+
+  class FolderFinder {
+    constructor(ui, scroller, name) {
+      this.ui = ui;
+      this.scroller = scroller;
+      this.name = name;
+      this.running = false;
+      this.timer = null;
+      this.started = 0;
+      this.stableBottom = 0;
+      this.lastCount = -1;
+      this.lastHeight = -1;
+      this.onUser = this.onUser.bind(this);
+    }
+
+    start() {
+      this.running = true;
+      this.started = Date.now();
+      window.addEventListener("wheel", this.onUser, { capture: true, passive: true });
+      window.addEventListener("touchmove", this.onUser, { capture: true, passive: true });
+      window.addEventListener("keydown", this.onUser, true);
+      window.addEventListener("pointerdown", this.onUser, true);
+      this.ui.setStatus('Finding "' + this.name + '"…', true);
+      this.ui.apply();
+      this.timer = setTimeout(() => this.tick(), 40);
+    }
+
+    onUser(e) {
+      if (!this.running || !e.isTrusted) return;
+      if (e.type === "pointerdown" && isOurs(e.target)) return;
+      if (e.type === "keydown") {
+        if (isOurs(e.target)) return;
+        if (!["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " ", "Spacebar"].includes(e.key)) return;
+      }
+      this.ui.userTookOver = true;
+      this.stop("user");
+    }
+
+    scope() {
+      return this.ui.root && this.ui.root.isConnected ? this.ui.root : this.ui.container;
+    }
+
+    metrics() {
+      const sc = this.scroller && this.scroller.isConnected ? this.scroller : null;
+      if (sc) return { sc, top: sc.scrollTop, view: sc.clientHeight, height: sc.scrollHeight };
+      const d = document.documentElement;
+      return { sc: null, top: window.scrollY, view: window.innerHeight, height: d.scrollHeight };
+    }
+
+    tick() {
+      if (!this.running) return;
+      const ui = this.ui;
+      if (!ui.container.isConnected) return this.stop("gone");
+      scan();
+      const hit = ui.findMounted(this.name);
+      if (hit) {
+        this.stop("found");
+        try {
+          hit.wrapper.scrollIntoView({ block: "nearest" });
+        } catch (e) {}
+        hit.el.click();
+        ui.setStatus("");
+        ui.apply();
+        return;
+      }
+      if (Date.now() - this.started > MAX_MS) return this.fail();
+
+      const m = this.metrics();
+      const count = ui.folderCount();
+      const grew = count !== this.lastCount || m.height !== this.lastHeight;
+      this.lastCount = count;
+      this.lastHeight = m.height;
+      const spinner = hasSpinner(this.scope());
+      const atBottom = m.top + m.view >= m.height - 4;
+
+      if (spinner) {
+        this.stableBottom = 0;
+      } else if (atBottom) {
+        this.stableBottom = grew ? 0 : this.stableBottom + 1;
+        if (this.stableBottom >= 6) return this.fail();
+        (m.sc || window).dispatchEvent(new Event("scroll"));
+      } else {
+        const next = Math.min(m.top + STEP_PX, Math.max(0, m.height - m.view));
+        if (m.sc) m.sc.scrollTop = next;
+        else window.scrollTo(window.scrollX, next);
+      }
+      this.timer = setTimeout(() => this.tick(), spinner || grew ? STEP_MS + 150 : STEP_MS);
+    }
+
+    fail() {
+      this.stop("missing");
+      this.ui.setStatus('Couldn\'t find "' + this.name + '". Try Reload.', false);
+      setTimeout(() => {
+        if (!this.running) this.ui.setStatus("");
+      }, 2500);
     }
 
     stop(reason) {
@@ -891,7 +1244,8 @@
         ui.lastSignature = sig;
         ui.apply();
         if (desc.kind === "add") setTimeout(() => ui.bar.isConnected && ui.focusInput(), 60);
-        setTimeout(() => ui.bar.isConnected && ui.startLoading(false), 500);
+        if (ui.cacheReady()) ui.autoLoaded = true;
+        else setTimeout(() => ui.bar.isConnected && ui.startLoading(false), 500);
       } else if (sig !== ui.lastSignature || !ui.bar.isConnected) {
         ui.lastSignature = sig;
         ui.refresh(desc);
@@ -954,6 +1308,6 @@
   schedule();
 
   // Exposed for tests.
-  window.__xbff = { scan, detectLists, uis, version: VERSION };
+  window.__xbff = { scan, detectLists, uis, version: VERSION, readCache, writeCache };
 })();
 

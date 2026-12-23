@@ -61,6 +61,25 @@ ok("folderIdFromHref", () => {
   assert.strictEqual(core.folderIdFromHref("/i/history/bookmarks/987?x=1"), "987");
   assert.strictEqual(core.folderIdFromHref("/i/bookmarks/add/55"), null);
 });
+ok("cache parse/merge/replace/missing", () => {
+  const parsed = core.parseCache(JSON.stringify({
+    updatedAt: 10,
+    complete: true,
+    folders: [{ name: "Cars", href: "/i/bookmarks/1" }, { name: "All Bookmarks" }, { name: "cars" }, { name: "Recipes" }],
+  }));
+  assert.strictEqual(parsed.complete, true);
+  assert.deepStrictEqual(parsed.folders.map((f) => f.name), ["Cars", "Recipes"]);
+  assert.ok(core.cacheIsReady(parsed));
+  const merged = core.mergeFolders(parsed, [{ name: "Recipes" }, { name: "Travel", href: "/i/bookmarks/2" }]);
+  assert.ok(merged.changed);
+  assert.deepStrictEqual(merged.cache.folders.map((f) => f.name), ["Cars", "Recipes", "Travel"]);
+  const replaced = core.replaceFolders([{ name: "Travel" }, { name: "Cars" }]);
+  assert.deepStrictEqual(replaced.folders.map((f) => f.name), ["Travel", "Cars"]);
+  assert.ok(replaced.complete);
+  assert.deepStrictEqual(core.cachedMissing(replaced, ["Cars"]).map((f) => f.name), ["Travel"]);
+  assert.strictEqual(core.counterTextCached(7, 7, "", false, true), "7 folders · cached");
+  assert.strictEqual(core.counterTextCached(2, 7, "a", false, true), "Showing 2 of 7 · cached");
+});
 
 /* ---------------- DOM tests ---------------- */
 
@@ -69,14 +88,28 @@ const coreSrc = fs.readFileSync(path.join(EXT, "src/core.js"), "utf8");
 const contentSrc = fs.readFileSync(path.join(EXT, "src/content.js"), "utf8");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function makeDom(html, url) {
+function makeDom(html, url, opts = {}) {
   const dom = new JSDOM("<!doctype html><html><body>" + html + "</body></html>", { url, pretendToBeVisual: true, runScripts: "outside-only" });
   const w = dom.window;
   // jsdom has no layout: pretend everything is rendered.
   w.HTMLElement.prototype.getClientRects = function () { return [{ width: 100, height: 40 }]; };
+  if (opts.cache) w.localStorage.setItem(core.CACHE_STORAGE_KEY, core.serializeCache(opts.cache));
   w.eval(coreSrc);
   w.eval(contentSrc);
   return dom;
+}
+
+function cacheOf(win) {
+  return core.parseCache(win.localStorage.getItem(core.CACHE_STORAGE_KEY));
+}
+
+function visibleListNames(container) {
+  return Array.from(container.children)
+    .filter((c) => !c.classList.contains("xbff-hidden"))
+    .filter((c) => c.hasAttribute("data-xbff-cached") || !c.hasAttribute("data-xbff-ui"))
+    .map((c, i) => ({ c, i, o: c.style.order === "" ? i : Number(c.style.order) }))
+    .sort((a, b) => a.o - b.o || a.i - b.i)
+    .map((x) => (x.c.getAttribute("data-xbff-cached") || x.c.textContent || "").trim());
 }
 
 function addFolderHtml(names, opts = {}) {
@@ -407,6 +440,144 @@ function rnwVisual(container, virt) {
   });
 
   })();
+
+  console.log("v1.1.0 folder cache, skip auto-scroll, Reload (jsdom)");
+  const cachedNames = ["zebra", "Recipes", "apple", "Cars", "Books 10", "Books 2", "Hidden Gem"];
+  const seed = { updatedAt: Date.now(), complete: true, folders: cachedNames.map((name) => ({ name })) };
+  dom = makeDom(addFolderHtml(["zebra", "Recipes", "apple"]), "https://x.com/i/bookmarks/add/321", { cache: seed });
+  w = dom.window; d = w.document;
+  await sleep(350);
+  const clist = d.getElementById("list");
+  const cbar = d.querySelector(".xbff-bar");
+  const cui = Array.from(w.__xbff.uis.values())[0];
+  ok("cached open shows Reload and cached counter", () => {
+    assert.ok(cbar.querySelector(".xbff-reload"), "no Reload button");
+    assert.strictEqual(cbar.querySelector(".xbff-counter").textContent, "7 folders · cached");
+  });
+  ok("cached folders render with mounted rows, A-Z, no duplicates", () => {
+    assert.deepStrictEqual(visibleListNames(clist), [
+      "All Bookmarks", "apple", "Books 2", "Books 10", "Cars", "Hidden Gem", "Recipes", "zebra", "Create a new Bookmark Folder",
+    ]);
+    const labels = visibleListNames(clist);
+    assert.strictEqual(labels.filter((n) => n === "apple").length, 1);
+    assert.strictEqual(clist.querySelectorAll("[data-xbff-cached]").length, 4);
+  });
+  const cinput = cbar.querySelector(".xbff-input");
+  cinput.value = "book"; cinput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok("filter works across mounted and cached-only folders", () => {
+    assert.deepStrictEqual(visibleListNames(clist), ["All Bookmarks", "Books 2", "Books 10", "Create a new Bookmark Folder"]);
+    assert.strictEqual(cbar.querySelector(".xbff-counter").textContent, "Showing 2 of 7 · cached");
+  });
+  cinput.value = ""; cinput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  await sleep(700);
+  ok("cached open skips automatic slow-scroll", () => {
+    assert.ok(!cui.loader || !cui.loader.running);
+    assert.strictEqual(cui.autoLoaded, true);
+  });
+
+  const extra = d.createElement("li");
+  extra.innerHTML = '<button type="button" aria-pressed="false"><span data-slot="xds-list-label">Fresh Folder</span></button>';
+  clist.insertBefore(extra, clist.children[clist.children.length - 1]);
+  await sleep(250);
+  ok("newly seen folder is added to the cache", () => {
+    assert.ok(cacheOf(w).folders.some((f) => f.name === "Fresh Folder"));
+    assert.ok(visibleListNames(clist).includes("Fresh Folder"));
+  });
+
+  // Real row for a cached folder mounts -> placeholder disappears.
+  const gem = d.createElement("li");
+  gem.innerHTML = '<button type="button" aria-pressed="false"><span data-slot="xds-list-label">Hidden Gem</span></button>';
+  clist.insertBefore(gem, clist.children[clist.children.length - 1]);
+  await sleep(250);
+  ok("mounted real row replaces the cached placeholder", () => {
+    assert.strictEqual(clist.querySelectorAll('[data-xbff-cached="Hidden Gem"]').length, 0);
+    assert.strictEqual(visibleListNames(clist).filter((n) => n === "Hidden Gem").length, 1);
+  });
+
+  console.log("v1.1.0 click cached-only folder scrolls to find and clicks the real row");
+  const findSeed = { updatedAt: Date.now(), complete: true, folders: ["Alpha", "Target Folder", "Zulu"].map((name) => ({ name })) };
+  const findDialog =
+    '<div role="dialog" aria-modal="true"><div><h2>Add to Folder</h2></div>' +
+    '<div id="scroll" style="overflow-y:auto;max-height:200px">' +
+    '<ul role="list"><li data-list-group=""><ul role="list" id="list">' +
+    '<li><button type="button"><span data-slot="xds-list-label">All Bookmarks</span></button></li>' +
+    '<li><button type="button" aria-pressed="false"><span data-slot="xds-list-label">Alpha</span></button></li>' +
+    '<li><button type="button"><span data-slot="xds-list-label">Create a new Bookmark Folder</span></button></li>' +
+    "</ul></li></ul></div></div>";
+  dom = makeDom(findDialog, "https://x.com/i/bookmarks/add/999", { cache: findSeed });
+  w = dom.window; d = w.document;
+  await sleep(350);
+  const flist = d.getElementById("list");
+  const fscroll = d.getElementById("scroll");
+  let revealed = false;
+  Object.defineProperty(fscroll, "clientHeight", { value: 200 });
+  Object.defineProperty(fscroll, "scrollHeight", { get: () => (revealed ? 240 : 400) });
+  let fst = 0;
+  Object.defineProperty(fscroll, "scrollTop", {
+    get: () => fst,
+    set: (v) => {
+      fst = Math.max(0, v);
+      if (!revealed && fst > 0) {
+        revealed = true;
+        const li = d.createElement("li");
+        li.innerHTML = '<button type="button" aria-pressed="false"><span data-slot="xds-list-label">Target Folder</span></button>';
+        flist.insertBefore(li, flist.children[flist.children.length - 1]);
+      }
+    },
+  });
+  fscroll.scrollTo = (o) => { fst = o.top; };
+  let foundClick = null;
+  flist.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) foundClick = b.textContent.trim();
+  }, true);
+  const placeholder = flist.querySelector('[data-xbff-cached="Target Folder"]');
+  ok("cached-only Target Folder is shown before it is mounted", () => {
+    assert.ok(placeholder, "no cached placeholder");
+    assert.ok(!Array.from(flist.querySelectorAll("button")).some((b) => b.textContent.trim() === "Target Folder"));
+  });
+  (placeholder.matches("[role='button']") ? placeholder : placeholder.querySelector("[role='button']") || placeholder).click();
+  const waitFind = Date.now();
+  while (Date.now() - waitFind < 4000 && foundClick !== "Target Folder") await sleep(50);
+  await sleep(200);
+  ok("clicking a cached-only folder finds and clicks the mounted row", () => {
+    assert.strictEqual(foundClick, "Target Folder");
+    assert.strictEqual(flist.querySelectorAll('[data-xbff-cached="Target Folder"]').length, 0);
+  });
+
+  console.log("v1.1.0 Reload replaces stale cached folders");
+  const stale = { updatedAt: Date.now(), complete: true, folders: ["Keep Me", "Deleted Folder", "Renamed Old"].map((name) => ({ name })) };
+  dom = makeDom(addFolderHtml(["Keep Me", "Brand New"]), "https://x.com/i/bookmarks/add/654", { cache: stale });
+  w = dom.window; d = w.document;
+  await sleep(350);
+  const reloadList = d.getElementById("list");
+  const reloadBar = d.querySelector(".xbff-bar");
+  ok("stale cache still shows deleted/renamed names until Reload", () => {
+    assert.ok(visibleListNames(reloadList).includes("Deleted Folder"));
+    assert.ok(visibleListNames(reloadList).includes("Brand New"));
+  });
+  reloadBar.querySelector(".xbff-reload").click();
+  await sleep(5000);
+  ok("Reload replaces the cache and drops deleted/renamed folders", () => {
+    const namesNow = cacheOf(w).folders.map((f) => f.name).sort();
+    assert.deepStrictEqual(namesNow, ["Brand New", "Keep Me"]);
+    assert.ok(!visibleListNames(reloadList).includes("Deleted Folder"));
+    assert.ok(!visibleListNames(reloadList).includes("Renamed Old"));
+    assert.ok(cacheOf(w).complete);
+  });
+
+  console.log("v1.1.0 first complete load writes the cache");
+  dom = makeDom(addFolderHtml(["Solo", "Pair"]), "https://x.com/i/bookmarks/add/111");
+  w = dom.window; d = w.document;
+  await sleep(300);
+  const fui = Array.from(w.__xbff.uis.values())[0];
+  fui.startLoading(true);
+  await sleep(5000);
+  ok("first complete load persists folders in localStorage", () => {
+    const c = cacheOf(w);
+    assert.ok(c.complete);
+    assert.deepStrictEqual(c.folders.map((f) => f.name).sort(), ["Pair", "Solo"]);
+  });
 
   console.log("\n" + passed + " checks passed" + (process.exitCode ? " (with failures)" : ""));
   process.exit(process.exitCode || 0);
