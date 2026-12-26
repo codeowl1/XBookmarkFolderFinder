@@ -3,7 +3,17 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const core = require("../src/core.js");
-const { JSDOM } = require(path.join(__dirname, "../../xbff-research/testenv/node_modules/jsdom"));
+function loadJsdom() {
+  const tries = [
+    path.join(__dirname, "../../xbff-research/testenv/node_modules/jsdom"),
+    "jsdom",
+  ];
+  for (const id of tries) {
+    try { return require(id); } catch (e) {}
+  }
+  throw new Error("jsdom is required to run DOM tests");
+}
+const { JSDOM } = loadJsdom();
 
 let passed = 0;
 function ok(name, fn) {
@@ -779,6 +789,180 @@ function rnwVisual(container, virt) {
     assert.ok(d.getElementById("list").classList.contains("xbff-filtering"));
     assert.strictEqual(d.querySelectorAll(".xbff-bar").length, 1);
     assert.strictEqual(focusInput.value, "i");
+  });
+
+  console.log("v1.2.0 1-click Bookmark to Folder post button (jsdom)");
+
+  function postHtml(opts = {}) {
+    const bookmarkTestId = opts.bookmarked ? "removeBookmark" : "bookmark";
+    const bookmarkLabel = opts.bookmarked ? "Remove Bookmark" : "Bookmark";
+    const wrap = !!opts.wrapped;
+    const bookmarkBtn =
+      '<button type="button" data-testid="' + bookmarkTestId + '" aria-label="' + bookmarkLabel + '"><svg></svg></button>';
+    const shareBtn = '<button type="button" data-testid="share" aria-label="Share post"><svg></svg></button>';
+    const bookmarkSlot = wrap ? "<div class=\"slot\">" + bookmarkBtn + "</div>" : bookmarkBtn;
+    const shareSlot = wrap ? "<div class=\"slot\">" + shareBtn + "</div>" : shareBtn;
+    return (
+      '<article data-testid="tweet" id="' + (opts.id || "post") + '">' +
+      '<div role="group" class="actions" id="' + (opts.barId || "bar") + '">' +
+      '<button type="button" data-testid="reply" aria-label="Reply"></button>' +
+      '<button type="button" data-testid="retweet" aria-label="Repost"></button>' +
+      '<button type="button" data-testid="like" aria-label="Like"></button>' +
+      bookmarkSlot + shareSlot +
+      "</div></article>"
+    );
+  }
+
+  function attachShareMenu(doc, shareBtn, opts = {}) {
+    shareBtn.addEventListener("click", () => {
+      const existing = doc.querySelector('[data-testid="Dropdown"]');
+      if (existing) {
+        existing.remove();
+        return;
+      }
+      const mount = () => {
+        const menu = doc.createElement("div");
+        menu.setAttribute("role", "menu");
+        menu.setAttribute("data-testid", "Dropdown");
+        const items = opts.items || ["Send via Chat", "Copy link", "Bookmark to Folder", "Post Video"];
+        menu.innerHTML = items.map((label) => '<div role="menuitem" tabindex="0">' + label + "</div>").join("");
+        doc.body.appendChild(menu);
+        if (opts.onMount) opts.onMount(menu);
+      };
+      if (opts.delay) setTimeout(mount, opts.delay);
+      else mount();
+    });
+  }
+
+  function folderButtons(root) {
+    return Array.from((root || d).querySelectorAll("[data-xbff-folder-btn]"));
+  }
+
+  dom = makeDom(postHtml() + postHtml({ id: "post2", barId: "bar2", bookmarked: true }), "https://x.com/home");
+  w = dom.window; d = w.document;
+  await sleep(250);
+  const postBar = d.getElementById("bar");
+  const postBar2 = d.getElementById("bar2");
+  ok("injects Bookmark to Folder right after bookmark", () => {
+    const btn = postBar.querySelector("[data-xbff-folder-btn]");
+    assert.ok(btn, "missing folder button");
+    assert.strictEqual(btn.getAttribute("aria-label"), "Bookmark to Folder");
+    assert.ok(btn.hasAttribute("data-xbff-ui"));
+    assert.strictEqual(btn.previousElementSibling.getAttribute("data-testid"), "bookmark");
+    assert.strictEqual(btn.nextElementSibling.getAttribute("data-testid"), "share");
+    assert.ok(btn.querySelector("svg path"), "missing bookmark-plus icon");
+  });
+  ok("injects beside removeBookmark without duplicating", () => {
+    const btns = folderButtons(postBar2);
+    assert.strictEqual(btns.length, 1);
+    assert.strictEqual(btns[0].previousElementSibling.getAttribute("data-testid"), "removeBookmark");
+    assert.strictEqual(btns[0].nextElementSibling.getAttribute("aria-label"), "Share post");
+  });
+  w.__xbff.scan();
+  w.__xbff.injectPostButtons();
+  await sleep(120);
+  ok("re-scan does not duplicate the post button", () => {
+    assert.strictEqual(folderButtons(postBar).length, 1);
+    assert.strictEqual(folderButtons(postBar2).length, 1);
+    assert.strictEqual(d.querySelectorAll("[data-xbff-folder-btn]").length, 2);
+  });
+
+  const reactBookmark = postBar.querySelector('[data-testid="bookmark"]');
+  const reactShare = postBar.querySelector('[data-testid="share"]');
+  const originalOrder = Array.from(postBar.children).filter((c) => !c.hasAttribute("data-xbff-ui")).map((c) => c.getAttribute("data-testid"));
+  ok("does not move X's React-managed action buttons", () => {
+    assert.deepStrictEqual(originalOrder, ["reply", "retweet", "like", "bookmark", "share"]);
+    assert.strictEqual(postBar.querySelector('[data-testid="bookmark"]'), reactBookmark);
+    assert.strictEqual(postBar.querySelector('[data-testid="share"]'), reactShare);
+  });
+
+  d.getElementById("post2").remove();
+  await sleep(200);
+  w.__xbff.scan();
+  ok("cleans up the button when its post unmounts", () => {
+    assert.strictEqual(d.querySelectorAll("[data-xbff-folder-btn]").length, 1);
+    assert.ok(postBar.querySelector("[data-xbff-folder-btn]"));
+  });
+
+  console.log("v1.2.0 wrapped Bookmark/Share slots (jsdom)");
+  dom = makeDom(postHtml({ wrapped: true }), "https://x.com/search");
+  w = dom.window; d = w.document;
+  await sleep(250);
+  ok("places the button after a wrapped Bookmark slot", () => {
+    const wrappedBar = d.getElementById("bar");
+    const btn = wrappedBar.querySelector("[data-xbff-folder-btn]");
+    assert.ok(btn);
+    const prev = btn.previousElementSibling;
+    assert.ok(prev.querySelector('[data-testid="bookmark"]') || prev.getAttribute("data-testid") === "bookmark");
+    const next = btn.nextElementSibling;
+    assert.ok(next.querySelector('[data-testid="share"]') || next.getAttribute("data-testid") === "share");
+    assert.strictEqual(folderButtons(wrappedBar).length, 1);
+  });
+
+  console.log("v1.2.0 click opens Add to Folder through Share (jsdom)");
+  dom = makeDom(postHtml(), "https://x.com/home");
+  w = dom.window; d = w.document;
+  await sleep(250);
+  const clickBar = d.getElementById("bar");
+  const folderBtn = clickBar.querySelector("[data-xbff-folder-btn]");
+  const share = clickBar.querySelector('[aria-label="Share post"]');
+  let postOpened = 0;
+  let shareClicks = 0;
+  let folderClicks = 0;
+  let sawHideClass = false;
+  d.getElementById("post").addEventListener("click", (e) => {
+    if (e.target === folderBtn || folderBtn.contains(e.target)) postOpened++;
+  });
+  share.addEventListener("click", () => { shareClicks++; });
+  attachShareMenu(d, share, {
+    delay: 30,
+    onMount: (menu) => {
+      sawHideClass = d.body.classList.contains("xbff-hide-share-menu");
+      const item = Array.from(menu.querySelectorAll('[role="menuitem"]')).find((el) => el.textContent === "Bookmark to Folder");
+      item.addEventListener("click", () => { folderClicks++; menu.remove(); });
+    },
+  });
+  folderBtn.click();
+  await sleep(20);
+  ok("clicking the post button stops the post from opening and hides the Share menu", () => {
+    assert.strictEqual(postOpened, 0);
+    assert.strictEqual(shareClicks, 1);
+    assert.ok(d.body.classList.contains("xbff-hide-share-menu"));
+  });
+  await sleep(80);
+  ok("clicks Bookmark to Folder when the menu item mounts and clears the hide class", () => {
+    assert.ok(sawHideClass, "Share menu was not suppressed while intercepting");
+    assert.strictEqual(folderClicks, 1);
+    assert.ok(!d.body.classList.contains("xbff-hide-share-menu"));
+    assert.strictEqual(d.querySelector('[data-testid="Dropdown"]'), null);
+  });
+
+  share.click();
+  await sleep(50);
+  ok("manual Share clicks still open the menu normally", () => {
+    assert.ok(!d.body.classList.contains("xbff-hide-share-menu"));
+    assert.ok(d.querySelector('[data-testid="Dropdown"]'));
+  });
+  const leftoverMenu = d.querySelector('[data-testid="Dropdown"]');
+  if (leftoverMenu) leftoverMenu.remove();
+
+  console.log("v1.2.0 Share menu timeout fallback (jsdom)");
+  dom = makeDom(postHtml({ id: "restricted" }), "https://x.com/home");
+  w = dom.window; d = w.document;
+  await sleep(250);
+  const timeoutBar = d.getElementById("bar");
+  const timeoutBtn = timeoutBar.querySelector("[data-xbff-folder-btn]");
+  const timeoutShare = timeoutBar.querySelector('[data-testid="share"]');
+  attachShareMenu(d, timeoutShare, { items: ["Send via Chat", "Copy link"] });
+  timeoutBtn.click();
+  ok("timeout path starts with the Share menu suppressed", () => {
+    assert.ok(d.body.classList.contains("xbff-hide-share-menu"));
+    assert.ok(d.querySelector('[data-testid="Dropdown"]'));
+  });
+  await sleep(1400);
+  ok("cleans up and closes the Share menu if Bookmark to Folder never appears", () => {
+    assert.ok(!d.body.classList.contains("xbff-hide-share-menu"));
+    assert.strictEqual(d.querySelector('[data-testid="Dropdown"]'), null);
   });
 
   console.log("\n" + passed + " checks passed" + (process.exitCode ? " (with failures)" : ""));

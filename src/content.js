@@ -26,6 +26,10 @@
  * loading animation instead of flashing rows during a scan.
  * v1.1.3 keeps the search box focused while typing: the toolbar is not
  * re-inserted just because the scan banner sits between it and the list.
+ * v1.2.0 injects a 1-click "Bookmark to Folder" button beside Bookmark on
+ * every post. The button is our own node; X's React-managed action buttons
+ * are never moved or rewritten. A click opens Share, then immediately
+ * activates X's "Bookmark to Folder" menu item.
  */
 (function () {
   "use strict";
@@ -36,7 +40,10 @@
   if (!core) return;
 
   const UI_ATTR = "data-xbff-ui";
-  const VERSION = "1.1.3";
+  const VERSION = "1.2.0";
+  const FOLDER_BTN_ATTR = "data-xbff-folder-btn";
+  const HIDE_SHARE_MENU_CLASS = "xbff-hide-share-menu";
+  const SHARE_MENU_TIMEOUT_MS = 1200;
 
   /* ------------------------------------------------------------------ */
   /* Small DOM utilities                                                 */
@@ -1345,6 +1352,297 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* 1-click Bookmark to Folder on post action bars                      */
+  /* ------------------------------------------------------------------ */
+
+  const BOOKMARK_SEL = [
+    'button[data-testid="bookmark"]',
+    'button[data-testid="removeBookmark"]',
+    '[data-testid="bookmark"]',
+    '[data-testid="removeBookmark"]',
+    '[data-engagement-action="bookmark"]',
+    'button[aria-label="Bookmark"]',
+    'button[aria-label="Remove Bookmark"]',
+    'button[aria-label*="Bookmark"]',
+    '[role="button"][aria-label*="Bookmark"]',
+  ].join(",");
+
+  const SHARE_SEL = [
+    'button[data-testid="share"]',
+    '[data-testid="share"]',
+    '[data-engagement-action="share"]',
+    'button[aria-label="Share post"]',
+    'button[aria-label="Share Post"]',
+    'button[aria-label*="Share"]',
+    '[role="button"][aria-label*="Share"]',
+  ].join(",");
+
+  const ACTION_HINT_SEL = [
+    '[data-testid="reply"]',
+    '[data-testid="like"]',
+    '[data-testid="unlike"]',
+    '[data-testid="retweet"]',
+    '[data-testid="unretweet"]',
+    '[data-testid="share"]',
+    '[data-engagement-action]',
+    'button[aria-label*="Share"]',
+    'button[aria-label*="Reply"]',
+    'a[href*="/analytics"]',
+  ].join(",");
+
+  // X's BookmarkPlusStroke icon (bookmark outline with a plus), matching the
+  // Share menu's "Bookmark to Folder" glyph.
+  const ICON_BOOKMARK_PLUS =
+    "M17 3V0h2v3h3v2h-3v3h-2V5h-3V3h3zM6.5 4c-.276 0-.5.22-.5.5v14.56l6-4.29 6 4.29V11h2v11.94l-8-5.71-8 5.71V4.5C4 3.12 5.119 2 6.5 2h4.502v2H6.5z";
+
+  let shareIntercept = null;
+
+  function clickableControl(el) {
+    if (!el) return null;
+    if (el.matches && el.matches('button, [role="button"], a[href]')) return el;
+    return (el.closest && el.closest('button, [role="button"], a[href]')) || el;
+  }
+
+  function isBookmarkControl(el) {
+    if (!el || isOurs(el)) return false;
+    const node = clickableControl(el);
+    if (!node || isOurs(node)) return false;
+    const testid = (node.getAttribute("data-testid") || el.getAttribute("data-testid") || "").toLowerCase();
+    if (testid === "bookmark" || testid === "removebookmark") return true;
+    const engagement = (node.getAttribute("data-engagement-action") || el.getAttribute("data-engagement-action") || "").toLowerCase();
+    if (engagement === "bookmark") return true;
+    const aria = core.normalize(node.getAttribute("aria-label") || el.getAttribute("aria-label") || "");
+    if (!aria) return false;
+    if (aria === "bookmark" || aria === "remove bookmark") return true;
+    if (aria.includes("bookmark to folder") || aria.includes("add to folder")) return false;
+    return aria.includes("bookmark") && !aria.includes("folder");
+  }
+
+  function findBookmarkControls(root) {
+    const scope = root || document;
+    const out = [];
+    const seen = new Set();
+    for (const el of scope.querySelectorAll(BOOKMARK_SEL)) {
+      const btn = clickableControl(el);
+      if (!btn || seen.has(btn) || !isBookmarkControl(btn)) continue;
+      if (btn.closest('[role="menu"], [role="dialog"], [data-testid="Dropdown"]')) continue;
+      seen.add(btn);
+      out.push(btn);
+    }
+    return out;
+  }
+
+  function findShareButton(root) {
+    if (!root || !root.querySelector) return null;
+    for (const sel of SHARE_SEL.split(",")) {
+      const el = root.querySelector(sel.trim());
+      if (!el || isOurs(el)) continue;
+      const btn = clickableControl(el);
+      if (btn && !isOurs(btn)) return btn;
+    }
+    return null;
+  }
+
+  function looksLikeActionBar(el) {
+    if (!el || isOurs(el)) return false;
+    if (el.querySelector(ACTION_HINT_SEL) || findShareButton(el) || findBookmarkControls(el).length) return true;
+    return false;
+  }
+
+  function findActionBar(bookmarkBtn) {
+    if (!bookmarkBtn) return null;
+    let group = bookmarkBtn.closest('[role="group"]');
+    while (group) {
+      if (looksLikeActionBar(group) && group.contains(bookmarkBtn)) {
+        const inner = Array.from(group.querySelectorAll('[role="group"]')).find(
+          (g) => g !== group && g.contains(bookmarkBtn) && looksLikeActionBar(g)
+        );
+        return inner || group;
+      }
+      const parent = group.parentElement;
+      group = parent && parent.closest ? parent.closest('[role="group"]') : null;
+    }
+    let n = bookmarkBtn.parentElement;
+    for (let i = 0; n && i < 6; i++, n = n.parentElement) {
+      if (looksLikeActionBar(n) && findShareButton(n)) return n;
+    }
+    return bookmarkBtn.parentElement;
+  }
+
+  function slotWithin(el, container) {
+    let n = el;
+    while (n && n.parentElement && n.parentElement !== container) n = n.parentElement;
+    return n && n.parentElement === container ? n : el;
+  }
+
+  function insertionPoint(bookmarkBtn, actionBar) {
+    const share = findShareButton(actionBar);
+    // Newer x-web keeps Bookmark and Share in a trailing flex cluster.
+    let cluster = bookmarkBtn.parentElement;
+    while (cluster && cluster !== actionBar) {
+      if (share && cluster.contains(share) && cluster.parentElement === actionBar) {
+        return { parent: cluster, after: slotWithin(bookmarkBtn, cluster) };
+      }
+      cluster = cluster.parentElement;
+    }
+    if (share && bookmarkBtn.parentElement && bookmarkBtn.parentElement.contains(share) && bookmarkBtn.parentElement !== actionBar) {
+      return { parent: bookmarkBtn.parentElement, after: bookmarkBtn };
+    }
+    if (bookmarkBtn.parentElement === actionBar) return { parent: actionBar, after: bookmarkBtn };
+    return { parent: actionBar, after: slotWithin(bookmarkBtn, actionBar) };
+  }
+
+  function makeFolderButton(bookmarkBtn) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "xbff-folder-btn";
+    btn.setAttribute(UI_ATTR, "");
+    btn.setAttribute(FOLDER_BTN_ATTR, "");
+    btn.setAttribute("data-xbff-version", VERSION);
+    btn.setAttribute("aria-label", "Bookmark to Folder");
+    btn.title = "Bookmark to Folder";
+    const icon = svgIcon(ICON_BOOKMARK_PLUS);
+    icon.classList.add("xbff-folder-icon");
+    btn.appendChild(icon);
+    try {
+      const color = getComputedStyle(bookmarkBtn).color;
+      if (color) btn.style.color = color;
+    } catch (e) {}
+    const stop = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+    };
+    for (const type of ["pointerdown", "mousedown", "mouseup"]) {
+      btn.addEventListener(type, stop, true);
+    }
+    btn.addEventListener(
+      "click",
+      (e) => {
+        stop(e);
+        const bar = btn.closest('[role="group"]') || btn.parentElement;
+        openBookmarkToFolder(bar, btn);
+      },
+      true
+    );
+    return btn;
+  }
+
+  function placeFolderButton(btn, bookmarkBtn, actionBar) {
+    const spot = insertionPoint(bookmarkBtn, actionBar);
+    if (!spot.parent) return;
+    if (btn.parentElement === spot.parent && btn.previousElementSibling === spot.after) return;
+    if (spot.after && spot.after.parentElement === spot.parent) spot.parent.insertBefore(btn, spot.after.nextSibling);
+    else spot.parent.appendChild(btn);
+  }
+
+  function injectPostButtons() {
+    const liveBars = new Set();
+    for (const bookmarkBtn of findBookmarkControls(document)) {
+      if (!bookmarkBtn.isConnected) continue;
+      const actionBar = findActionBar(bookmarkBtn);
+      if (!actionBar) continue;
+      liveBars.add(actionBar);
+      let btn = actionBar.querySelector("[" + FOLDER_BTN_ATTR + "]");
+      if (!btn) btn = makeFolderButton(bookmarkBtn);
+      placeFolderButton(btn, bookmarkBtn, actionBar);
+    }
+    for (const btn of Array.from(document.querySelectorAll("[" + FOLDER_BTN_ATTR + "]"))) {
+      const bar = btn.closest('[role="group"]') || btn.parentElement;
+      const stillLive = bar && (liveBars.has(bar) || findBookmarkControls(bar).length || (btn.parentElement && findBookmarkControls(btn.parentElement).length));
+      if (!btn.isConnected || !stillLive) btn.remove();
+    }
+  }
+
+  function folderMenuItemText(el) {
+    return core.normalize((el && (el.getAttribute("aria-label") || textOf(el))) || "");
+  }
+
+  function isFolderMenuItem(el) {
+    if (!el || isOurs(el)) return false;
+    const t = folderMenuItemText(el);
+    return t === "bookmark to folder" || t === "add to folder" || t.includes("bookmark to folder") || t.includes("add to folder");
+  }
+
+  function findFolderMenuItem() {
+    const sels = [
+      '[role="menuitem"]',
+      '[data-slot="xds-menu-item"]',
+      '[data-testid="Dropdown"] [role="menuitem"]',
+      '[role="menu"] [role="menuitem"]',
+      '[role="menu"] button',
+      '[data-testid="Dropdown"] button',
+    ];
+    const seen = new Set();
+    for (const sel of sels) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (seen.has(el) || isOurs(el)) continue;
+        seen.add(el);
+        if (!isFolderMenuItem(el)) continue;
+        return el.closest('[role="menuitem"]') || el;
+      }
+    }
+    return null;
+  }
+
+  function shareMenuNodes() {
+    return Array.from(document.querySelectorAll('[role="menu"], [data-testid="Dropdown"]')).filter((el) => !isOurs(el));
+  }
+
+  function closeShareMenu(shareBtn) {
+    if (!shareMenuNodes().length) return;
+    try {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+    } catch (e) {}
+    if (shareMenuNodes().length && shareBtn && shareBtn.isConnected) {
+      try { shareBtn.click(); } catch (e) {}
+    }
+  }
+
+  function endShareIntercept(clickedItem) {
+    const state = shareIntercept;
+    if (!state) return;
+    shareIntercept = null;
+    if (state.observer) state.observer.disconnect();
+    clearTimeout(state.timer);
+    document.body.classList.remove(HIDE_SHARE_MENU_CLASS);
+    if (!clickedItem) closeShareMenu(state.shareBtn);
+  }
+
+  function tryActivateFolderMenuItem() {
+    if (!shareIntercept) return false;
+    const item = findFolderMenuItem();
+    if (!item) return false;
+    try { item.click(); } catch (e) {}
+    endShareIntercept(true);
+    return true;
+  }
+
+  function openBookmarkToFolder(actionBar, folderBtn) {
+    if (shareIntercept) return;
+    const bar = actionBar || (folderBtn && folderBtn.parentElement);
+    const shareBtn = findShareButton(bar) || (bar && bar.parentElement && findShareButton(bar.parentElement));
+    if (!shareBtn) return;
+    document.body.classList.add(HIDE_SHARE_MENU_CLASS);
+    const observer = new MutationObserver(() => {
+      tryActivateFolderMenuItem();
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    shareIntercept = {
+      shareBtn,
+      observer,
+      timer: setTimeout(() => endShareIntercept(false), SHARE_MENU_TIMEOUT_MS),
+    };
+    try {
+      shareBtn.click();
+    } catch (e) {
+      endShareIntercept(false);
+      return;
+    }
+    tryActivateFolderMenuItem();
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Controller                                                          */
   /* ------------------------------------------------------------------ */
 
@@ -1366,6 +1664,7 @@
 
   function scan() {
     scheduled = false;
+    try { injectPostButtons(); } catch (e) { warn(e); }
     const lists = detectLists();
     const liveContainers = new Set();
     for (const desc of lists) {
@@ -1444,6 +1743,17 @@
   schedule();
 
   // Exposed for tests.
-  window.__xbff = { scan, detectLists, uis, version: VERSION, readCache, writeCache };
+  window.__xbff = {
+    scan,
+    detectLists,
+    uis,
+    version: VERSION,
+    readCache,
+    writeCache,
+    injectPostButtons,
+    openBookmarkToFolder,
+    findShareButton,
+    findFolderMenuItem,
+  };
 })();
 
